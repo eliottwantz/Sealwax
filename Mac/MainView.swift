@@ -4,6 +4,7 @@ import SwiftUI
 /// Walks through the setup once, and is a settings window from then on.
 struct MainView: View {
     let broker: Broker
+    @Bindable var updates: Updates
     @State private var token = ""
     @State private var installation = Installation()
     @State private var removingPhone = false
@@ -118,6 +119,19 @@ struct MainView: View {
                         Text("sealwax").monospaced()
                     }
                     LabeledContent("History") { Button("Show") { openWindow(id: "history") } }
+                }
+                Section {
+                    LabeledContent {
+                        Button(updates.available.map { "Update to \($0)…" } ?? "Check for Updates…") { updates.check() }
+                            .disabled(!updates.canCheck)
+                    } label: {
+                        Text("Version")
+                        Text(Updates.version)
+                    }
+                    Toggle(isOn: $updates.installsAutomatically) {
+                        Text("Install updates automatically")
+                        Text("Sealwax restarts when no request or command is active.")
+                    }
                 }
             }
             .formStyle(.grouped)

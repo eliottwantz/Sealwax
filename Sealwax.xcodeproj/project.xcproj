@@ -14,6 +14,12 @@
     {
       "kind": "local",
       "path": "Packages/SealwaxKit",
+    }, {
+      "kind": "remote",
+      "repository": "https://github.com/sparkle-project/Sparkle",
+      "version": {
+        "up-to-next-major-version": "2.11.2",
+      },
     },
   ],
   "files": [
@@ -62,6 +68,10 @@
           "package": "SealwaxKit",
           "product-name": "SealwaxKit",
           "build-phase": { "build-phase": "frameworks" },
+        }, {
+          "package": "Sparkle",
+          "product-name": "Sparkle",
+          "build-phase": { "build-phase": "frameworks" },
         },
       ],
       "build-settings": {
@@ -71,9 +81,11 @@
         "DEAD_CODE_STRIPPING": "YES",
         "ENABLE_HARDENED_RUNTIME": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Config/Mac-Info.plist",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.developer-tools",
         "INFOPLIST_KEY_LSUIElement": "YES",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
+        "LD_RUNPATH_SEARCH_PATHS": "$(inherited) @executable_path/../Frameworks",
         "PRODUCT_BUNDLE_IDENTIFIER": "com.develiott.Sealwax",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SDKROOT": "macosx",

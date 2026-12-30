@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #MISE description="Build the Mac app from a release tag, have Apple notarize it and pack it in a DMG"
 #USAGE arg "[tag]" help="Such as v0.1.0+11. Defaults to the highest build"
-#USAGE flag "--publish" help="Also put the DMG in a GitHub release"
+#USAGE flag "--publish" help="Also put it in a GitHub release, which installed copies update to. Asks for the update key"
+#USAGE flag "--notes <notes>" default="Bug fixes and improvements." help="What the update window says is new"
 set -euo pipefail
 source .mise/lib/version.sh
 
@@ -39,6 +40,8 @@ done
 app="$output/dmg/Sealwax.app"
 xcrun stapler validate -q "$app"
 spctl --assess --type execute "$app"
+# Starts it without disturbing a running copy, because a signed app can still crash at launch.
+"$app/Contents/MacOS/Sealwax" --check-notifications >/dev/null
 
 ln -s /Applications "$output/dmg/Applications"
 dmg="$output/Sealwax-$version-$build.dmg"
@@ -47,6 +50,18 @@ codesign --sign "Developer ID Application" --timestamp "$dmg"
 echo "Made $dmg"
 
 if [ "${usage_publish:-}" = true ]; then
+  updates="$output/updates"
+  mkdir "$updates"
+  cp "$dmg" "$updates/"
+  printf '%s\n' "$usage_notes" > "$updates/Sealwax-$version-$build.md"
+  sealwax run --secret 'SPARKLE_KEY=op://Sealwax/Sealwax update key/password' -- .mise/lib/appcast.sh \
+    build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast "$updates" \
+    "https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/"
+  # Installed copies refuse an update without a signature.
+  grep -q 'sparkle:edSignature=' "$updates/appcast.xml"
+  grep -q '^edSignature: ' "$updates/appcast.xml"
   # --verify-tag: never make a tag here, because the tag must be the commit that was built.
-  gh release create "$tag" "$dmg" --verify-tag --title "Sealwax $version ($build)" --notes "For Apple silicon Macs with macOS 27. Open the DMG and drag Sealwax to Applications. It goes with build $build of the iPhone app, so update both."
+  gh release create "$tag" "$dmg" "$updates/appcast.xml" --verify-tag --title "Sealwax $version ($build)" --notes "$usage_notes
+
+For Apple silicon Macs with macOS 27. Open the DMG and drag Sealwax to Applications. It goes with build $build of the iPhone app, so update both."
 fi

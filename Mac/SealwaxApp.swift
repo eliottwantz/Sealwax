@@ -5,6 +5,7 @@ import SwiftUI
 @main
 struct SealwaxApp: App {
     @State private var broker: Broker
+    @State private var updates: Updates
     private let panel: RequestPanel
 
     init() {
@@ -16,6 +17,7 @@ struct SealwaxApp: App {
         #endif
         let broker = Broker()
         _broker = State(initialValue: broker)
+        _updates = State(initialValue: Updates(broker: broker))
         panel = RequestPanel(broker: broker)
     }
 
@@ -48,7 +50,7 @@ struct SealwaxApp: App {
     }
 
     var body: some Scene {
-        Window("Sealwax", id: "main") { MainView(broker: broker) }
+        Window("Sealwax", id: "main") { MainView(broker: broker, updates: updates) }
             .windowResizability(.contentSize)
             .windowStyle(.hiddenTitleBar)
             // At login, show the window only if something is left to set up.
@@ -59,13 +61,14 @@ struct SealwaxApp: App {
             .defaultLaunchBehavior(Self.showsHistoryAtLaunch ? .presented : .suppressed)
             .restorationBehavior(.disabled)
         MenuBarExtra("Sealwax", systemImage: broker.waiting.isEmpty ? "seal" : "seal.fill") {
-            MenuContent(broker: broker)
+            MenuContent(broker: broker, updates: updates)
         }
     }
 }
 
 struct MenuContent: View {
     let broker: Broker
+    let updates: Updates
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -79,6 +82,8 @@ struct MenuContent: View {
             openWindow(id: "history")
             NSApp.activate()
         }
+        Button(updates.available.map { "Update to \($0)…" } ?? "Check for Updates…") { updates.check() }
+            .disabled(!updates.canCheck)
         Divider()
         Button("Quit Sealwax") { NSApp.terminate(nil) }
     }

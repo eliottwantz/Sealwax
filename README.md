@@ -58,6 +58,11 @@ git config --global user.signingkey "key::$(sealwax-sign --public-key)"
 
 jj uses `signing.backends.ssh.program` and `signing.key` the same way.
 
+## Updates
+
+The Mac app checks GitHub once a day for a new version, using [Sparkle](https://sparkle-project.org). The update and the
+list of updates must be signed. Installing one restarts Sealwax, so it waits until no request or command is active.
+
 ## Secrets only
 
 Sealwax has no plain items. A value that needs no approval belongs in the project, such as in `.env` or `mise.toml`.
@@ -106,10 +111,14 @@ in `embedded.mobileprovision`.
    Sealwax asks you to approve the App Store Connect key. `--group <name>` also gives the build to that group of testers,
    `--notes "<text>"` replaces the text, and `--dry-run` changes nothing.
 
-4. Run `mise run release:mac --publish`. It builds the Mac app from the same tag, has Apple notarize it, and puts the DMG
-   in a GitHub release. Without `--publish` it only makes the DMG.
+4. Run `mise run release:mac --publish --notes "<what's new>"`. It builds the Mac app from the same tag, has Apple
+   notarize it, asks you to approve the update key, and puts the DMG in a GitHub release. Installed copies find it there.
+   Without `--publish` it only makes the DMG.
 
-The key needs the App Manager role. It's in the Sealwax vault as "App Store Connect Key", with the fields `keyid`,
+The update key is in the Sealwax vault as "Sealwax update key", in the field `password`. Installed copies accept only
+updates signed with it, so losing it means that everyone has to download the app again.
+
+The App Store Connect key needs the App Manager role. It's in the Sealwax vault as "App Store Connect Key", with the fields `keyid`,
 `issuer_id` and `private_key`, which holds the whole text of the `.p8` file.
 
 ## License

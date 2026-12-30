@@ -26,6 +26,10 @@ final class Broker {
     private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
+    /// Requests that are waiting and approved commands that are running.
+    private var active = 0
+    var isIdle: Bool { active == 0 }
+    var onIdle: () -> Void = {}
     static let lifetime: TimeInterval = 3600
     /// How long someone at this Mac has to answer before the iPhone is asked too.
     static let headStart: TimeInterval = 10
@@ -187,6 +191,11 @@ final class Broker {
     // MARK: Requests
 
     private func handle(_ run: RunCommand, _ connection: Connection) async {
+        active += 1
+        defer {
+            active -= 1
+            if active == 0 { onIdle() }
+        }
         do {
             let code = try await perform(run, connection)
             try? connection.send(RunEvent.exit(code))
