@@ -11,6 +11,7 @@ final class Approver {
     private(set) var busy = false
     var problem: String?
     private let mailbox = Mailbox()
+    private var isSubscribed = false
 
     init() {
         do {
@@ -38,6 +39,12 @@ final class Approver {
     func refresh() async {
         guard let macKey else { return }
         do {
+            // Repairs notifications if iCloud lost them, or after a move to another iCloud environment.
+            if !isSubscribed {
+                try await mailbox.prepare()
+                try await mailbox.subscribeToRequests()
+                isSubscribed = true
+            }
             let inbox = try EnclaveKey.background(named: "inbox")
             requests = try await mailbox.requests()
                 .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey) }

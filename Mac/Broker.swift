@@ -36,7 +36,13 @@ final class Broker {
             }
         } catch { problem = error.localizedDescription }
         Log.write("started, locked=\(Log.locked)")
-        if phone == nil { Task { await pair() } }
+        Task {
+            if phone == nil { await pair() } else {
+                do { try await mailbox.prepare(); Log.write("iCloud is ready") } catch {
+                    Log.write("iCloud: \(error)")
+                }
+            }
+        }
     }
 
     // MARK: Setup
@@ -248,6 +254,8 @@ final class Broker {
         while Date.now < request.expiresAt {
             do { return try await mailbox.put(box, .request, request.id) } catch {
                 try Task.checkCancellation()
+                // The mailbox may be missing if iCloud was unreachable when the app started.
+                try? await mailbox.prepare()
                 // The first try may have arrived even though its reply was lost.
                 if (try? await mailbox.get(Sealed.self, .request, request.id)) == box { return }
                 Log.write("not delivered yet: \(error.localizedDescription)")

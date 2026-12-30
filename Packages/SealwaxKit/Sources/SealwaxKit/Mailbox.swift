@@ -88,6 +88,10 @@ public struct Mailbox: Sendable {
     /// Asks iCloud to notify this device about new requests. The text is fixed: iCloud can't read the request.
     /// A message must have been saved before, or iCloud doesn't know the record type yet.
     public func subscribeToRequests() async throws {
+        do {
+            _ = try await database.subscription(for: "requests")
+            return
+        } catch let error as CKError where error.code == .unknownItem {}
         let subscription = CKQuerySubscription(
             recordType: Self.recordType, predicate: NSPredicate(format: "kind == %@", Kind.request.rawValue),
             subscriptionID: "requests", options: .firesOnRecordCreation)
