@@ -50,6 +50,8 @@ final class Approver {
                 .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey) }
                 .filter { $0.request.expiresAt > .now }
                 .sorted { $0.request.createdAt < $1.request.createdAt }
+            // Answered requests shouldn't stay on the lock screen.
+            if requests.isEmpty { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
             problem = nil
         } catch { problem = error.localizedDescription }
     }
@@ -62,7 +64,7 @@ final class Approver {
             defer { context.invalidate() }
             try await context.evaluateAccessControl(
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
-                localizedReason: "Let one command use \(incoming.request.reference)")
+                localizedReason: "Let one command use \(incoming.request.summary)")
             let key = try EnclaveKey(dataRepresentation: saved, authenticationContext: context)
             try await self.checkStillWaiting(incoming)
             try await self.mailbox.put(incoming.approve(with: key), .answer, incoming.id)

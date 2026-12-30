@@ -53,9 +53,14 @@ struct RequestCard: View {
     var body: some View {
         let request = incoming.request
         VStack(alignment: .leading, spacing: 12) {
-            Text(request.reference).font(.headline)
+            ForEach(request.secrets, id: \.variable) { secret in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(secret.name).font(.headline)
+                    Text("as $\(secret.variable)").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             Text(request.displayCommand).font(.callout.monospaced()).textSelection(.enabled)
-            Text("In \(request.directory), as $\(request.variable), on \(request.macName)")
+            Text("In \(request.directory), on \(request.macName)")
                 .font(.footnote).foregroundStyle(.secondary)
             if !request.files.isEmpty {
                 Text("Runs only if unchanged: \(request.files.map(\.path).joined(separator: ", "))")

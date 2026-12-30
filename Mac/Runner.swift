@@ -58,7 +58,6 @@ enum Runner {
 
 /// Reads one secret from 1Password with the service account token that an approval unlocked.
 enum OnePassword {
-    static let vaultPrefix = "op://Sealwax/"
     static let requirement =
         #"anchor apple generic and identifier "com.1password.op" and certificate leaf[subject.OU] = "2BUA8C4S2C""#
 
@@ -125,8 +124,8 @@ final class MaskedStream: @unchecked Sendable {
     private let lock = NSLock()
     private var masker: Masker
     private let send: @Sendable (Data) -> Void
-    init(secret: Data, send: @escaping @Sendable (Data) -> Void) {
-        masker = Masker(secret: secret)
+    init(secrets: [Data], send: @escaping @Sendable (Data) -> Void) {
+        masker = Masker(secrets: secrets)
         self.send = send
     }
     func add(_ data: Data) { emit(lock.withLock { masker.mask(data) }) }

@@ -44,9 +44,14 @@ struct RequestList: View {
             VStack(alignment: .leading, spacing: 20) {
                 ForEach(broker.waiting) { request in
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(request.reference).font(.headline)
+                        ForEach(request.secrets, id: \.variable) { secret in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(secret.name).font(.headline)
+                                Text("as $\(secret.variable)").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
                         Text(request.displayCommand).font(.callout.monospaced()).textSelection(.enabled)
-                        Text("In \(request.directory), as $\(request.variable)")
+                        Text("In \(request.directory)")
                             .font(.footnote).foregroundStyle(.secondary)
                         HStack {
                             Button("Deny", role: .destructive) { broker.deny(request) }

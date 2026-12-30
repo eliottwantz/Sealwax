@@ -2,10 +2,13 @@ import Foundation
 import SealwaxKit
 
 let usage = """
-    usage: sealwax run --secret NAME=op://Sealwax/Item/field -- command [arguments]
+    usage: sealwax run --secret NAME=op://Sealwax/Item/field [--secret ...] -- command [arguments]
 
-    Asks for approval on your iPhone, then runs the command with the secret in $NAME.
-    The secret is hidden in the command's output. No sealwax command shows a secret.
+    Asks for approval on your iPhone and this Mac, then runs the command with each secret in its variable.
+    One approval covers all the secrets, once. Secrets are hidden in the command's output.
+    No sealwax command shows a secret.
+
+    A request waits up to an hour. The exit code is the command's own, or 1 if it didn't run.
 
     """
 
@@ -14,19 +17,30 @@ func fail(_ text: String, _ code: Int32 = 1) -> Never {
     exit(code)
 }
 
-var arguments = Array(CommandLine.arguments.dropFirst())
-if arguments.first == "--help" || arguments.isEmpty { print(usage, terminator: ""); exit(0) }
-guard arguments.count >= 5, arguments[0] == "run", arguments[1] == "--secret", arguments[3] == "--",
-    let equals = arguments[2].firstIndex(of: "=")
-else { fail("invalid arguments\n\n" + usage, 64) }
+func parse(_ arguments: [String]) -> RunCommand {
+    var rest = arguments[...]
+    guard rest.popFirst() == "run" else { fail("unknown command\n\n" + usage, 64) }
+    var secrets: [SecretUse] = []
+    while let option = rest.popFirst(), option != "--" {
+        guard option == "--secret", let value = rest.popFirst(), let equals = value.firstIndex(of: "=") else {
+            fail("invalid arguments\n\n" + usage, 64)
+        }
+        secrets.append(
+            SecretUse(variable: String(value[..<equals]), reference: String(value[equals...].dropFirst())))
+    }
+    guard !rest.isEmpty else { fail("no command after --\n\n" + usage, 64) }
+    do { try SecretUse.check(secrets) } catch { fail(error.localizedDescription, 64) }
+    return RunCommand(
+        secrets: secrets, command: Array(rest), directory: FileManager.default.currentDirectoryPath,
+        environment: ProcessInfo.processInfo.environment)
+}
 
-let run = RunCommand(
-    variable: String(arguments[2][..<equals]), reference: String(arguments[2][equals...].dropFirst()),
-    command: Array(arguments[4...]), directory: FileManager.default.currentDirectoryPath,
-    environment: ProcessInfo.processInfo.environment)
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.isEmpty || ["--help", "-h", "help"].contains(arguments[0]) { print(usage, terminator: ""); exit(0) }
+let run = parse(arguments)
 
 let connection: Connection
-do { connection = try .connect() } catch { fail("Sealwax isn't running. Open the Mac app first.") }
+do { connection = try .connect() } catch { fail("Sealwax isn't running. Open it from Applications first.") }
 
 do {
     try connection.send(run)

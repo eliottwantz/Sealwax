@@ -12,7 +12,7 @@ struct Devices {
     func ask(_ name: String = "DUMMY", now: Date = .now) throws -> (OutgoingRequest<SoftKey>, IncomingRequest) {
         let item = try VaultItem(name: name, secret: Data("made-up value".utf8), approvalKey: approval.publicKey)
         let out = try OutgoingRequest(
-            item: item, reference: "op://Sealwax/Test/password", variable: "TEST", command: ["/bin/echo", "hi"], directory: "/tmp", macName: "Mac", lifetime: 3600,
+            item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo", "hi"], directory: "/tmp", macName: "Mac", lifetime: 3600,
             replyKey: SoftKey(), now: now)
         let box = try out.sealed(from: mac, to: phone)
         return (out, try IncomingRequest(box, id: out.request.id, inboxKey: inbox, macKey: mac.publicKey))
@@ -61,7 +61,7 @@ struct Devices {
     var item = try VaultItem(name: "RELEASE_KEY", secret: Data("made-up value".utf8), approvalKey: d.approval.publicKey)
     item.name = "HARMLESS"
     let out = try OutgoingRequest(
-        item: item, reference: "op://Sealwax/Test/password", variable: "TEST", command: ["/bin/echo"], directory: "/", macName: "Mac", lifetime: 60, replyKey: SoftKey())
+        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo"], directory: "/", macName: "Mac", lifetime: 60, replyKey: SoftKey())
     let incoming = try IncomingRequest(
         out.sealed(from: d.mac, to: d.phone), id: out.request.id, inboxKey: d.inbox, macKey: d.mac.publicKey)
     #expect(throws: (any Error).self) { try incoming.approve(with: d.approval) }
@@ -92,7 +92,7 @@ struct Devices {
     let secret = Data("s3cret-value".utf8)
     let text = "a s3cret-value b \(secret.base64EncodedString()) c"
     for size in 1...text.utf8.count {
-        var masker = Masker(secret: secret)
+        var masker = Masker(secrets: [secret])
         var output = Data()
         var rest = Data(text.utf8)[...]
         while !rest.isEmpty { output += masker.mask(Data(rest.prefix(size))); rest = rest.dropFirst(size) }
@@ -105,7 +105,7 @@ struct Devices {
     let d = Devices()
     let item = try VaultItem(name: "A", secret: Data([1]), approvalKey: d.approval.publicKey)
     let out = try OutgoingRequest(
-        item: item, reference: "op://Sealwax/Test/password", variable: "TEST", command: ["/bin/sh", "-c", "a\nb\u{202E}c"], directory: "/", macName: "Mac", lifetime: 60,
+        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "-c", "a\nb\u{202E}c"], directory: "/", macName: "Mac", lifetime: 60,
         replyKey: SoftKey())
     #expect(out.request.displayCommand == #"/bin/sh -c 'a\u{a}b\u{202e}c'"#)
 }
@@ -116,7 +116,7 @@ struct Devices {
     func ask(_ mac: DevicePublicKey?) throws -> OutgoingRequest<SoftKey> {
         try OutgoingRequest(
             item: VaultItem(name: "A", secret: secret, approvalKey: d.approval.publicKey, macApprovalKey: mac),
-            reference: "op://Sealwax/Test/password", variable: "TEST", command: ["/bin/echo"], directory: "/",
+            secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo"], directory: "/",
             macName: "Mac", lifetime: 60, replyKey: SoftKey())
     }
     let out = try ask(touch.publicKey)
@@ -140,4 +140,33 @@ struct Devices {
     #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
     try FileManager.default.removeItem(at: script)
     #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
+}
+
+@Test func everySecretIsMaskedEvenLineByLine() {
+    let key = "-----BEGIN KEY-----\nabcdefghijkl\nmnopqrstuvwx\n-----END KEY-----"
+    let secrets = [Data("alpha-secret".utf8), Data("alpha-secret-longer".utf8), Data(key.utf8)]
+    let text = "alpha-secret alpha-secret-longer [mnopqrstuvwx] alpha-sec"
+    for size in 1...text.utf8.count {
+        var masker = Masker(secrets: secrets)
+        var output = Data()
+        var rest = Data(text.utf8)[...]
+        while !rest.isEmpty { output += masker.mask(Data(rest.prefix(size))); rest = rest.dropFirst(size) }
+        output += masker.finish()
+        #expect(String(decoding: output, as: UTF8.self) == "<secret> <secret> [<secret>] alpha-sec")
+    }
+}
+
+@Test func ordinaryOutputIsNotHeldBack() {
+    var masker = Masker(secrets: [Data(repeating: 65, count: 4000)])
+    #expect(masker.mask(Data("Uploading 10%".utf8)) == Data("Uploading 10%".utf8))
+}
+
+@Test func badSecretListsAreRefused() throws {
+    func use(_ variable: String, _ reference: String) -> SecretUse { .init(variable: variable, reference: reference) }
+    try SecretUse.check([use("A", "op://Sealwax/One/key"), use("B", "op://Sealwax/Two/key")])
+    let bad: [[SecretUse]] = [
+        [], [use("A", "op://Private/One/key")], [use("A B", "op://Sealwax/One/key")],
+        [use("A", "op://Sealwax/One/key"), use("A", "op://Sealwax/Two/key")], [use("A", "op://Sealwax/One\u{202E}/key")],
+    ]
+    for list in bad { #expect(throws: SealwaxError.self) { try SecretUse.check(list) } }
 }

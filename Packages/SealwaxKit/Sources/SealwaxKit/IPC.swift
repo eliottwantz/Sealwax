@@ -3,17 +3,15 @@ import Foundation
 
 /// What the CLI asks the app. No message in either direction ever holds a secret.
 public struct RunCommand: Codable, Sendable {
-    public var variable: String
-    public var reference: String
+    public var secrets: [SecretUse]
     public var command: [String]
     public var directory: String
     public var environment: [String: String]
 
     public init(
-        variable: String, reference: String, command: [String], directory: String, environment: [String: String]
+        secrets: [SecretUse], command: [String], directory: String, environment: [String: String]
     ) {
-        self.variable = variable
-        self.reference = reference
+        self.secrets = secrets
         self.command = command
         self.directory = directory
         self.environment = environment

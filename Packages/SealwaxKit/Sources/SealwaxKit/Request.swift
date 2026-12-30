@@ -25,16 +25,50 @@ public struct VaultItem: Codable, Sendable {
     }
 }
 
+/// One secret and the environment variable that carries it to the command.
+public struct SecretUse: Codable, Sendable, Hashable {
+    static let vault = "op://Sealwax/"
+    public var variable: String
+    /// The 1Password reference, such as `op://Sealwax/Item/field`.
+    public var reference: String
+
+    public init(variable: String, reference: String) {
+        self.variable = variable
+        self.reference = reference
+    }
+
+    /// The reference without the vault, which is always the same.
+    public var name: String { reference.hasPrefix(Self.vault) ? String(reference.dropFirst(Self.vault.count)) : reference }
+
+    /// Refuses other vaults, hidden characters, bad variable names and a variable that is set twice.
+    public static func check(_ secrets: [SecretUse]) throws {
+        guard (1...20).contains(secrets.count) else { throw SealwaxError.badSecrets("Ask for 1 to 20 secrets.") }
+        for secret in secrets {
+            let hidden = secret.reference.unicodeScalars.contains {
+                switch $0.properties.generalCategory {
+                case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: true
+                default: false
+                }
+            }
+            guard secret.reference.hasPrefix(vault), !hidden else { throw SealwaxError.badReference(secret.reference) }
+            guard secret.variable.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else {
+                throw SealwaxError.badSecrets("Not a variable name: \(secret.variable)")
+            }
+        }
+        guard Set(secrets.map(\.variable)).count == secrets.count else {
+            throw SealwaxError.badSecrets("Each secret needs its own variable.")
+        }
+    }
+}
+
 /// What the phone shows and approves. The answer is bound to the hash of these exact bytes.
 public struct AccessRequest: Codable, Sendable, Identifiable {
     public var id: UUID
     public var createdAt: Date
     public var expiresAt: Date
     public var macName: String
-    /// The 1Password reference of the secret, such as `op://Sealwax/Item/field`.
-    public var reference: String
-    /// The environment variable that carries it to the command.
-    public var variable: String
+    /// Every secret the command gets.
+    public var secrets: [SecretUse]
     public var command: [String]
     public var directory: String
     /// The program and the files named in its arguments. They must be unchanged when the command starts.
@@ -43,6 +77,9 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     var itemName: String
     var wrappedKey: Sealed
     var replyKey: Data
+
+    /// Such as "Item/field" or "3 secrets".
+    public var summary: String { secrets.count == 1 ? secrets[0].name : "\(secrets.count) secrets" }
 
     /// The command as one line, with every argument quoted and unprintable characters spelled out.
     public var displayCommand: String {
@@ -74,12 +111,12 @@ where ReplyKey.PublicKey == DevicePublicKey {
     let replyKey: ReplyKey
 
     public init(
-        item: VaultItem, reference: String, variable: String, command: [String], directory: String, files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
+        item: VaultItem, secrets: [SecretUse], command: [String], directory: String, files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
         replyKey: ReplyKey, now: Date = .now
     ) throws {
         request = AccessRequest(
-            id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, reference: reference,
-            variable: variable, command: command, directory: directory, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
+            id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
+            command: command, directory: directory, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
             replyKey: replyKey.publicKey.x963Representation)
         self.item = item
         self.replyKey = replyKey

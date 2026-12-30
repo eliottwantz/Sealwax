@@ -24,12 +24,14 @@
         { "path": "<PRODUCTS>/Sealwax.app", "id": "55B4826430E570AF006792D4", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/Sealwax.app", "id": "55B5CFA830E570B00057CA01", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/sealwax", "id": "55B61BC830E570B0006B405B", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
+        { "path": "<PRODUCTS>/SealwaxNotifications.appex", "id": "55FAE4C030E5837400DD6E3E", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "SealwaxPhone/copy/Embed Extensions", "header-preservation": "remove-on-copy" } ] },
       ],
     },
     { "kind": "folder", "path": "Mac", "target-membership": [ "Sealwax" ] },
     { "kind": "folder", "path": "iPhone", "target-membership": [ "SealwaxPhone" ] },
     { "kind": "folder", "path": "CLI", "target-membership": [ "sealwax-cli" ] },
     { "kind": "folder", "path": "Icon", "target-membership": [ "Sealwax", "SealwaxPhone" ] },
+    { "kind": "folder", "path": "Notifications", "target-membership": [ "SealwaxNotifications" ] },
   ],
   "targets": [
     {
@@ -77,10 +79,18 @@
       "id": "55B5CFA730E570B00057CA01",
       "product": "id:55B5CFA830E570B00057CA01",
       "product-type": "application",
+      "dependencies": [
+        "SealwaxNotifications",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
       ],
       "package-product-members": [
         {
@@ -133,6 +143,34 @@
         "SDKROOT": "macosx",
         "SKIP_INSTALL": "YES",
       },
+    }, {
+      "name": "SealwaxNotifications",
+      "id": "55FAE4BF30E5837400DD6E3E",
+      "product": "Products/SealwaxNotifications.appex",
+      "product-type": "app-extension",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "package-product-members": [
+        {
+          "package": "SealwaxKit",
+          "product-name": "SealwaxKit",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "CODE_SIGN_ENTITLEMENTS": "Config/Notifications.entitlements",
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "Config/Notifications-Info.plist",
+        "INFOPLIST_KEY_CFBundleDisplayName": "Sealwax",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.develiott.Sealwax.Notifications",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "iphoneos",
+        "SKIP_INSTALL": "YES",
+        "TARGETED_DEVICE_FAMILY": "1",
+      },
     },
   ],
   "build-settings": {
@@ -157,7 +195,7 @@
     "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
     "CODE_SIGN_STYLE": "Automatic",
     "COPY_PHASE_STRIP": "NO",
-    "CURRENT_PROJECT_VERSION": "1",
+    "CURRENT_PROJECT_VERSION": "2",
     "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
     "DEVELOPMENT_TEAM": "TU3N92HFXF",
@@ -173,7 +211,7 @@
     "GCC_WARN_UNUSED_VARIABLE": "YES",
     "IPHONEOS_DEPLOYMENT_TARGET": "27.0",
     "MACOSX_DEPLOYMENT_TARGET": "27.0",
-    "MARKETING_VERSION": "0.1",
+    "MARKETING_VERSION": "0.2",
     "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
     "STRING_CATALOG_GENERATE_SYMBOLS": "YES",
     "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",

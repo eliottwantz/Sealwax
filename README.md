@@ -7,7 +7,7 @@ with Face ID on the iPhone or Touch ID on the Mac.
 sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- scripts/release.sh
 ```
 
-This is a first test version, for made-up secrets only.
+Repeat `--secret` to use several secrets with one approval.
 
 ## How it works
 
@@ -15,7 +15,7 @@ This is a first test version, for made-up secrets only.
 - The Mac keeps the token encrypted to two approval keys: one in the iPhone's Secure Enclave that needs Face ID,
   and one in the Mac's that needs Touch ID. Nothing can use the token without one of them.
 - `sealwax run` sends the Mac app a request. The app seals it for the iPhone and leaves it in your private iCloud
-  database. iCloud can't read it.
+  database. iCloud can't read it. The notification is decrypted on the iPhone.
 - The first device to answer wins. When you approve on the iPhone, it sends back a key that opens only for that one request.
 - The Mac app then reads the secret and runs the command itself. The CLI gets only the command's output, with the
   secret hidden.
@@ -32,4 +32,15 @@ This is a first test version, for made-up secrets only.
 
 - `Packages/SealwaxKit`: encryption, pairing, requests and iCloud. Test it with `swift test`.
 - `Mac`, `iPhone`, `CLI`: the three programs, built from `Sealwax.xcodeproj`.
-- The Mac app logs what happened, never secrets, to `~/Library/Application Support/Sealwax/events.log`.
+- `Notifications`: the iPhone extension that decrypts notifications.
+- `skills/sealwax`: tells AI agents how to use the CLI. Link it into `~/.claude/skills` and `~/.agents/skills`.
+- The Mac app keeps its history and a log in `~/Library/Application Support/Sealwax`. Neither ever holds a secret, but
+  both hold the commands.
+
+## Release builds
+
+Archive the `Sealwax` and `SealwaxPhone` schemes and export them with the `Config/Export-*.plist` files. Both apps use
+iCloud's production environment. Update them together: a request made by one version may not open in another. The
+iPhone's Ad Hoc profile expires, so rebuild it before the date in `embedded.mobileprovision`.
+
+If the iPhone is lost, choose **Remove iPhone…** in the Mac app, or delete the service account in 1Password.

@@ -6,6 +6,8 @@ public struct Mailbox: Sendable {
     public enum Kind: String, Sendable { case pairing, request, answer }
 
     static let recordType = "Message"
+    /// Changes whenever the subscription does, because a saved one is never updated.
+    static let subscriptionID = "requests-2"
     let container = CKContainer(identifier: "iCloud.com.develiott.Sealwax")
     let zone = CKRecordZone.ID(zoneName: "Mail")
     var database: CKDatabase { container.privateCloudDatabase }
@@ -44,6 +46,14 @@ public struct Mailbox: Sendable {
         catch let error as CKError where error.code == .unknownItem {}
     }
 
+    /// The request that a notification is about.
+    public static func requestID(from userInfo: [AnyHashable: Any]) -> UUID? {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
+            let name = notification.recordID?.recordName, name.hasPrefix("request-")
+        else { return nil }
+        return UUID(uuidString: String(name.dropFirst("request-".count)))
+    }
+
     public func requests() async throws -> [(id: UUID, box: Sealed)] {
         var records: [CKRecord] = []
         var token: CKServerChangeToken?
@@ -75,7 +85,7 @@ public struct Mailbox: Sendable {
         log("saved a message")
         try await subscribeToRequests()
         log("subscribed")
-        _ = try await database.deleteSubscription(withID: "requests")
+        _ = try await database.deleteSubscription(withID: Self.subscriptionID)
         log("unsubscribed")
         let found = try await requests().contains { $0.id == id }
         log("listed, found=\(found)")
@@ -89,18 +99,22 @@ public struct Mailbox: Sendable {
     /// A message must have been saved before, or iCloud doesn't know the record type yet.
     public func subscribeToRequests() async throws {
         do {
-            _ = try await database.subscription(for: "requests")
+            _ = try await database.subscription(for: Self.subscriptionID)
             return
         } catch let error as CKError where error.code == .unknownItem {}
         let subscription = CKQuerySubscription(
             recordType: Self.recordType, predicate: NSPredicate(format: "kind == %@", Kind.request.rawValue),
-            subscriptionID: "requests", options: .firesOnRecordCreation)
+            subscriptionID: Self.subscriptionID, options: .firesOnRecordCreation)
         subscription.zoneID = zone
         let info = CKSubscription.NotificationInfo()
         info.title = "Approval needed"
         info.alertBody = "Your Mac wants to use a secret."
         info.soundName = "default"
+        // Lets the notification extension replace the fixed text with the decrypted request.
+        info.shouldSendMutableContent = true
         subscription.notificationInfo = info
         _ = try await database.save(subscription)
+        // The first version's subscription. Removed only now, so that notifications never stop.
+        _ = try? await database.deleteSubscription(withID: "requests")
     }
 }
