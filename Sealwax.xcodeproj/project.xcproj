@@ -108,6 +108,7 @@
         "CLANG_ENABLE_OBJC_WEAK": "YES",
         "CODE_SIGN_ENTITLEMENTS": "Config/iPhone.entitlements",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_NSCameraUsageDescription": "The camera scans your Mac's pairing code.",
         "INFOPLIST_KEY_NSFaceIDUsageDescription": "Face ID approves each use of a secret.",
         "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
