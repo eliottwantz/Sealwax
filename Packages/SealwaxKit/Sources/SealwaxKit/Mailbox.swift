@@ -8,6 +8,7 @@ public struct Mailbox: Sendable {
     static let recordType = "Message"
     /// Changes whenever the subscription does, because a saved one is never updated.
     static let subscriptionID = "requests-2"
+    static let changesID = "changes-1"
     let container = CKContainer(identifier: "iCloud.com.develiott.Sealwax")
     let zone = CKRecordZone.ID(zoneName: "Mail")
     var database: CKDatabase { container.privateCloudDatabase }
@@ -97,9 +98,10 @@ public struct Mailbox: Sendable {
         let id = UUID()
         try await put(Sealed(encapsulatedKey: Data(), mlkemCiphertext: nil, ciphertext: Data()), .request, id)
         log("saved a message")
-        try await subscribeToRequests()
+        try await subscribe()
         log("subscribed")
         _ = try await database.deleteSubscription(withID: Self.subscriptionID)
+        _ = try await database.deleteSubscription(withID: Self.changesID)
         log("unsubscribed")
         let found = try await requests().contains { $0.id == id }
         log("listed, found=\(found)")
@@ -111,7 +113,27 @@ public struct Mailbox: Sendable {
 
     /// Asks iCloud to notify this device about new requests. The text is fixed: iCloud can't read the request.
     /// A message must have been saved before, or iCloud doesn't know the record type yet.
-    public func subscribeToRequests() async throws {
+    public func subscribe() async throws {
+        try await subscribeToRequests()
+        // Only tidies up, so requests must work without it. `describeSubscriptions` shows whether it exists.
+        try? await subscribeToChanges()
+    }
+
+    /// Wakes the app without showing anything, so that it can remove notifications about answered requests.
+    /// iOS may delay or skip this.
+    private func subscribeToChanges() async throws {
+        do {
+            _ = try await database.subscription(for: Self.changesID)
+        } catch let error as CKError where error.code == .unknownItem {
+            let subscription = CKRecordZoneSubscription(zoneID: zone, subscriptionID: Self.changesID)
+            let info = CKSubscription.NotificationInfo()
+            info.shouldSendContentAvailable = true
+            subscription.notificationInfo = info
+            _ = try await database.save(subscription)
+        }
+    }
+
+    private func subscribeToRequests() async throws {
         do {
             _ = try await database.subscription(for: Self.subscriptionID)
             return

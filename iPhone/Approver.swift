@@ -23,6 +23,7 @@ final class Approver {
     /// The Mac needs a few seconds to remove an answered request, which must not come back on screen meanwhile.
     private var answered: Set<UUID> = []
     private var isSubscribed = false
+    private var isCleaningUp = false
 
     struct Answering: Equatable {
         let id: UUID
@@ -57,7 +58,7 @@ final class Approver {
             try await self.mailbox.prepare()
             try await self.mailbox.put(phone.sealed(for: offer), .pairing, offer.id)
             _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-            try await self.mailbox.subscribeToRequests()
+            try await self.mailbox.subscribe()
             try KeychainStore.write(offer.macKey, SavedItem.mac)
             self.macKey = try DevicePublicKey(x963Representation: offer.macKey)
         }
@@ -72,20 +73,50 @@ final class Approver {
             // Repairs notifications if iCloud lost them, or after a move to another iCloud environment.
             if !isSubscribed {
                 try await mailbox.prepare()
-                try await mailbox.subscribeToRequests()
+                try await mailbox.subscribe()
                 isSubscribed = true
             }
             let inbox = try EnclavePair(p256: .background(named: SavedItem.inbox), mlkem: .saved())
-            requests = try await mailbox.requests()
+            // Before the requests, so that a notification for a brand-new one is never taken for an old one.
+            let shown = await shownNotifications()
+            let waiting = try await mailbox.requests()
+            removeNotifications(shown, except: Set(waiting.map(\.id)))
+            requests = waiting
                 .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey) }
                 .filter { $0.request.expiresAt > .now && !answered.contains($0.id) }
                 .sorted { $0.request.createdAt < $1.request.createdAt }
-            // Answered requests shouldn't stay on the lock screen.
-            if requests.isEmpty { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
             problem = nil
             hasLoaded = true
         } catch is CancellationError {
         } catch { problem = error.localizedDescription }
+    }
+
+    /// iCloud woke the app in the background. Removes notifications about requests that the Mac has answered, and
+    /// keeps looking for most of the 30 seconds iOS allows, because an answer often comes right after the request.
+    func cleanUpNotifications() async {
+        guard macKey != nil, !isCleaningUp else { return }
+        isCleaningUp = true
+        defer { isCleaningUp = false }
+        let end = Date.now + 20
+        repeat {
+            let shown = await shownNotifications()
+            guard let waiting = try? await mailbox.requests() else { return }
+            removeNotifications(shown, except: Set(waiting.map(\.id)))
+            if waiting.isEmpty { return }
+            try? await Task.sleep(for: .seconds(3))
+        } while Date.now < end
+    }
+
+    /// Notification identifiers with the request each is about.
+    private func shownNotifications() async -> [String: UUID] {
+        await UNUserNotificationCenter.current().deliveredNotifications().reduce(into: [:]) {
+            $0[$1.request.identifier] = Mailbox.requestID(from: $1.request.content.userInfo)
+        }
+    }
+
+    private func removeNotifications(_ shown: [String: UUID], except waiting: Set<UUID>) {
+        let old = shown.filter { !waiting.contains($0.value) }.map(\.key)
+        if !old.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: old) }
     }
 
     func approve(_ incoming: IncomingRequest) async {

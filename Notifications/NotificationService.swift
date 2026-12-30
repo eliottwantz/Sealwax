@@ -26,7 +26,7 @@ final class NotificationService: UNNotificationServiceExtension {
         guard let mac = try KeychainStore.read(SavedItem.mac), let inbox = try KeychainStore.read(SavedItem.inbox)
         else { throw Problem("the keys weren't found") }
         guard let box = try await Mailbox().get(Sealed.self, .request, id)
-        else { throw Problem("already answered") }
+        else { throw SealwaxError.alreadyHandled }
         return try IncomingRequest(
             box, id: id, inboxKey: EnclavePair(p256: EnclaveKey(dataRepresentation: inbox), mlkem: .saved()),
             macKey: DevicePublicKey(x963Representation: mac)
@@ -63,6 +63,12 @@ private final class Delivery: @unchecked Sendable {
             content.title = request.secrets.count == 1 ? "Use a secret?" : "Use \(request.secrets.count) secrets?"
             content.subtitle = request.secrets.map(\.name).joined(separator: ", ")
             content.body = request.displayCommand
+        case .failure(SealwaxError.alreadyHandled):
+            // It can't be dropped here, but it can stay silent and dark.
+            content.title = "Already answered"
+            content.body = "Your Mac doesn't need you for this one."
+            content.sound = nil
+            content.interruptionLevel = .passive
         case .failure(let error):
             content.subtitle = "No details: \(error.localizedDescription)"
         }

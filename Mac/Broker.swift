@@ -25,6 +25,8 @@ final class Broker {
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
     static let lifetime: TimeInterval = 3600
+    /// How long someone at this Mac has to answer before the iPhone is asked too.
+    static let headStart: TimeInterval = 10
 
     init() {
         SavedItem.deleteOld()
@@ -270,14 +272,20 @@ final class Broker {
             Task { [mailbox] in
                 try? await mailbox.delete(.request, id)
                 try? await mailbox.delete(.answer, id)
+                // Sending may have been cut off by the answer, and still have reached iCloud after the first delete.
+                try? await Task.sleep(for: .seconds(5))
+                try? await mailbox.delete(.request, id)
             }
         }
         Log.write("asked \(id) locked=\(Log.locked)")
         try connection.send(RunEvent.status("waiting for approval on \(phone.map { "\($0.name) or " } ?? "")this Mac"))
+        let canWait = access?.opensWithTouchID == true
         let box = try phone.map { try outgoing.sealed(from: identity, to: $0) }
         let decision = try await withThrowingTaskGroup(of: Decision?.self) { group in
             group.addTask {
                 if let box {
+                    if canWait { try await self.giveHeadStart() }
+                    Log.write("asking the iPhone \(id)")
                     try await self.deliver(box, request)
                     return .phone(try await self.answer(to: request))
                 }
@@ -309,6 +317,14 @@ final class Broker {
         }
         Log.write("approved \(id) with \(device), locked=\(Log.locked), after \(Int(-request.createdAt.timeIntervalSinceNow))s")
         return secret
+    }
+
+    /// Someone using this Mac will probably answer here, and then the iPhone needn't ring. Ends early if the Mac locks.
+    private func giveHeadStart() async throws {
+        let anyEvent = CGEventType(rawValue: ~0)!
+        guard CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: anyEvent) < 60 else { return }
+        let end = Date.now + Self.headStart
+        while Date.now < end, !Log.locked { try await Task.sleep(for: .seconds(0.5)) }
     }
 
     /// Without internet, Touch ID on this Mac still works.
