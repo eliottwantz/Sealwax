@@ -287,8 +287,12 @@ final class Broker {
             let phoneIsWaiting = askedPhone.remove(id) != nil && !answeredByPhone
             Task { [mailbox] in
                 await Self.persist("delete the request") { try await mailbox.delete(.request, id) }
+                // Before the rest, because a notification is still on the iPhone's screen.
+                if phoneIsWaiting {
+                    await Self.persist("tell the iPhone") { try await mailbox.markHandled(id) }
+                    Log.write("told the iPhone \(id)")
+                }
                 await Self.persist("delete the answer") { try await mailbox.delete(.answer, id) }
-                if phoneIsWaiting { await Self.persist("tell the iPhone") { try await mailbox.markHandled(id) } }
                 // Sending may have been cut off by the answer, and still have reached iCloud after the first delete.
                 try? await Task.sleep(for: .seconds(5))
                 await Self.persist("delete the request") { try await mailbox.delete(.request, id) }
