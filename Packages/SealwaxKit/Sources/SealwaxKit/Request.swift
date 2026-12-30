@@ -81,7 +81,8 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     /// Such as "Item/field" or "3 secrets".
     public var summary: String { secrets.count == 1 ? secrets[0].name : "\(secrets.count) secrets" }
 
-    /// The command as one line, with every argument quoted and unprintable characters spelled out.
+    /// The command with every argument quoted and unprintable characters spelled out. Line breaks and tabs stay as they
+    /// are, so that a script can be read.
     public var displayCommand: String {
         command.map { argument in
             let plain = !argument.isEmpty && argument.unicodeScalars.allSatisfy {
@@ -91,6 +92,7 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
             var text = ""
             for scalar in argument.unicodeScalars {
                 switch scalar.properties.generalCategory {
+                case .control where scalar == "\n" || scalar == "\t": text += String(scalar)
                 case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate:
                     text += "\\u{" + String(scalar.value, radix: 16) + "}"
                 default:

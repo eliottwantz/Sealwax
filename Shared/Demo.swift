@@ -21,8 +21,18 @@ enum Demo: String {
             ["/bin/sh", "-c", #"./release.sh --notarize --key "$API_KEY" --issuer "$ISSUER""#]
         )
         let long = (
-            ["DEPLOYMENT_DATABASE_PASSWORD": "Production Database With a Long Name/connection/password"],
-            ["/usr/bin/env", "python3", "-c"] + (1...14).map { "print('step \($0) of a long made-up script')" }
+            ["DEPLOYMENT_DATABASE_PASSWORD": "Example/database/password", "API_KEY": "Example/key",
+             "SIGNING_KEY_PASSPHRASE": "Production Signing/passphrase"],
+            ["/bin/sh", "-c", """
+                set -eu
+                for name in API_KEY DEPLOYMENT_DATABASE_PASSWORD SIGNING_KEY_PASSPHRASE; do
+                  eval "value=\\$$name"
+                  test -n "$value" && echo "$name is set"
+                done
+
+                """ + (1...14).map { "echo \"Step \($0): a line of a long made-up script\"" }.joined(separator: "\n")
+                + "\ncurl -H \"Authorization: ${API_KEY}\" https://example.com/a/rather/long/address/that/has/to/wrap/somewhere"
+                + "\necho internationalization_configurationmanagement_infrastructuredocumentation"]
         )
         return switch self {
         case .unpaired, .pairing, .connect, .loading, .empty, .problem: []

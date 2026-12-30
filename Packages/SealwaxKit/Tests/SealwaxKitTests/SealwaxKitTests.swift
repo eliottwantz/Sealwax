@@ -142,9 +142,9 @@ struct Devices {
     let d = Devices()
     let item = try VaultItem(name: "A", secret: Data([1]), approvalKey: d.approval.publicKey)
     let out = try OutgoingRequest(
-        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "-c", "a\nb\u{202E}c"], directory: "/", macName: "Mac", lifetime: 60,
+        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "-c", "a\nb\tc\rd\u{202E}e"], directory: "/", macName: "Mac", lifetime: 60,
         replyKey: .make())
-    #expect(out.request.displayCommand == #"/bin/sh -c 'a\u{a}b\u{202e}c'"#)
+    #expect(out.request.displayCommand == "/bin/sh -c 'a\nb\tc\\u{d}d\\u{202e}e'")
 }
 
 @Test func touchIDUnlocksTheSecretWithoutThePhone() throws {

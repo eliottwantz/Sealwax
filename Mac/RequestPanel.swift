@@ -27,6 +27,10 @@ final class RequestPanel {
             // The content has its new size on the next turn of the run loop.
             Task { if waiting { self?.show() } else { self?.panel.orderOut(nil) } }
         }
+        // Requests differ in height, and a window grows upwards from its bottom edge.
+        NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: panel, queue: .main) {
+            [weak self] _ in MainActor.assumeIsolated { self?.place() }
+        }
         #if DEBUG
         if Demo.current != nil, !broker.waiting.isEmpty { Task { show() } }
         #endif
@@ -34,10 +38,14 @@ final class RequestPanel {
 
     private func show() {
         panel.layoutIfNeeded()
+        place()
+        panel.orderFrontRegardless()
+    }
+
+    private func place() {
         if let area = NSScreen.main?.visibleFrame {
             panel.setFrameTopLeftPoint(NSPoint(x: area.maxX - panel.frame.width - 16, y: area.maxY - 16))
         }
-        panel.orderFrontRegardless()
     }
 }
 
@@ -45,43 +53,28 @@ struct RequestList: View {
     let broker: Broker
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 10) {
-                    SealImage(size: 30)
-                    Text(broker.waiting.count > 1 ? "\(broker.waiting.count) requests" : "Use a secret?").font(.headline)
-                }
-                ForEach(broker.waiting) { request in
-                    VStack(alignment: .leading, spacing: 20) {
-                        RequestDetails(request: request)
-                        buttons(request)
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    if request.id != broker.waiting.last?.id { Divider() }
-                }
-                if let problem = broker.problem { ProblemNote(text: problem) }
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                SealImage(size: 30)
+                Text(title).font(.title3.bold())
+                Spacer(minLength: 0)
             }
-            .padding(20)
-            .frame(width: 400, alignment: .leading)
+            .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 14)
+            RequestBrowser(
+                requests: broker.waiting, approveSymbol: broker.access?.opensWithTouchID == true ? "touchid" : nil,
+                deny: { broker.deny($0) }, approve: { request in Task { await broker.approve(request) } })
+            if let problem = broker.problem {
+                ProblemNote(text: problem).padding(.horizontal, 20).padding(.bottom, 16)
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 640)
+        .frame(width: 460)
         .fixedSize()
     }
 
-    /// After the whole command, so that a long one has to be scrolled past.
-    private func buttons(_ request: AccessRequest) -> some View {
-        HStack(spacing: 10) {
-            Button("Deny") { broker.deny(request) }.buttonStyle(QuietButtonStyle())
-            if broker.access?.opensWithTouchID == true {
-                Button { Task { await broker.approve(request) } } label: {
-                    HStack(spacing: 6) { Image(systemName: "touchid").accessibilityHidden(true); Text("Approve") }
-                }
-                .buttonStyle(MainButtonStyle())
-            } else {
-                Text("Approve on your iPhone").foregroundStyle(.secondary).frame(maxWidth: .infinity)
-            }
-        }
+    private var title: String {
+        let count = broker.waiting.count
+        if count > 1 { return "\(count) requests" }
+        return broker.waiting.first.map { $0.secrets.count > 1 ? "Use \($0.secrets.count) secrets?" : "Use a secret?" } ?? ""
     }
 }
 

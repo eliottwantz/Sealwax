@@ -33,20 +33,44 @@ struct ContentView: View {
         if approver.macKey == nil {
             Welcome(pairing: approver.busy) { scanning = true }
         } else {
-            ScrollView {
-                LazyVStack(spacing: 16) {
-                    if let problem = approver.problem, !approver.requests.isEmpty { ProblemNote(text: problem) }
-                    ForEach(approver.requests) { RequestCard(incoming: $0, approver: approver) }
+            Group {
+                if approver.requests.isEmpty {
+                    // Scrolls only so that it can be pulled to refresh.
+                    ScrollView { emptyState.containerRelativeFrame(.vertical) }
+                } else {
+                    VStack(spacing: 0) {
+                        if let problem = approver.problem {
+                            ProblemNote(text: problem).padding(.horizontal, 16).padding(.bottom, 10)
+                        }
+                        RequestBrowser(
+                            requests: approver.requests.map(\.request), showsMac: true,
+                            answering: approver.answering.map { ($0.id, $0.approved) }, approveSymbol: "faceid",
+                            deny: { answer($0, approver.deny) }, approve: { answer($0, approver.approve) })
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .animation(.smooth, value: approver.requests.map(\.id))
             }
-            .overlay { if approver.requests.isEmpty { emptyState } }
             .refreshable { await approver.refresh() }
             .navigationTitle("Sealwax")
-            .toolbarTitleDisplayMode(.inlineLarge)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(removing: .title)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    HStack(spacing: 10) {
+                        SealImage(size: 40)
+                        Text("Sealwax").font(.largeTitle.bold())
+                    }
+                    .fixedSize()
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isHeader)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
         }
+    }
+
+    private func answer(_ request: AccessRequest, _ send: @escaping (IncomingRequest) async -> Void) {
+        guard let incoming = approver.requests.first(where: { $0.id == request.id }) else { return }
+        Task { await send(incoming) }
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -146,24 +170,6 @@ private struct AnswerStamp: View {
         .sensoryFeedback(trigger: answer) { _, new in new.map { $0.approved ? .success : .impact } }
         .onChange(of: answer) { _, new in
             if let new { AccessibilityNotification.Announcement(new.approved ? "Approved" : "Denied").post() }
-        }
-    }
-}
-
-/// Swaps the symbol for a spinner while the button's work runs.
-struct BusyLabel: View {
-    let title: LocalizedStringKey
-    var symbol: String?
-    let busy: Bool
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if busy {
-                ProgressView().tint(symbol == nil ? Color.primary : Color(.systemBackground))
-            } else if let symbol {
-                Image(systemName: symbol).accessibilityHidden(true)
-            }
-            Text(title)
         }
     }
 }

@@ -1,0 +1,268 @@
+import SealwaxKit
+import SwiftUI
+
+/// Shows one waiting request at a time, the same on both devices.
+struct RequestBrowser: View {
+    let requests: [AccessRequest]
+    var showsMac = false
+    /// The request being answered, and whether it was approved.
+    var answering: (id: UUID, approved: Bool)?
+    /// The symbol of this device's approval, or nil if it can't approve.
+    let approveSymbol: String?
+    let deny: (AccessRequest) -> Void
+    let approve: (AccessRequest) -> Void
+    @State private var selection: UUID?
+
+    var body: some View {
+        // Stays on the same request when others arrive or go.
+        let index = requests.firstIndex { $0.id == selection } ?? 0
+        if requests.indices.contains(index) {
+            let request = requests[index]
+            VStack(spacing: 0) {
+                if requests.count > 1 { switcher(index) }
+                RequestPage(
+                    request: request, showsMac: showsMac,
+                    answering: answering?.id == request.id ? answering?.approved : nil, approveSymbol: approveSymbol,
+                    deny: { deny(request) }, approve: { approve(request) }
+                )
+                .id(request.id)
+            }
+            .onAppear { selection = request.id }
+            .onChange(of: request.id) { selection = request.id }
+        }
+    }
+
+    private func switcher(_ index: Int) -> some View {
+        HStack {
+            Button("Previous Request", systemImage: "chevron.left") { selection = requests[index - 1].id }
+                .disabled(index == 0)
+            Spacer()
+            Text("Request \(index + 1) of \(requests.count)").monospacedDigit()
+            Spacer()
+            Button("Next Request", systemImage: "chevron.right") { selection = requests[index + 1].id }
+                .disabled(index == requests.count - 1)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered).buttonBorderShape(.circle).tint(.primary)
+        #if os(iOS)
+        .controlSize(.large)
+        #endif
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, Metrics.margin).padding(.bottom, 10)
+    }
+}
+
+/// The buttons never scroll away. The line count tells that a long command goes on below them.
+private struct RequestPage: View {
+    let request: AccessRequest
+    let showsMac: Bool
+    let answering: Bool?
+    let approveSymbol: String?
+    let deny: () -> Void
+    let approve: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Block("Secrets") { SecretList(secrets: request.secrets) }
+                    Block(lineCount > 1 ? "Command, \(lineCount) lines" : "Command") { CommandText(request: request) }
+                    Block("Details") { DetailList(request: request, showsMac: showsMac) }
+                }
+                .padding(.horizontal, Metrics.margin).padding(.vertical, 8)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            #if os(macOS)
+            .frame(maxHeight: 560)
+            .fixedSize(horizontal: false, vertical: true)
+            #endif
+            buttons
+        }
+    }
+
+    private var lineCount: Int { request.displayCommand.split(separator: "\n", omittingEmptySubsequences: false).count }
+
+    private var buttons: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Button(action: deny) { BusyLabel(title: "Deny", busy: answering == false) }
+                .buttonStyle(QuietButtonStyle())
+            if approveSymbol == nil {
+                Text("Approve on your iPhone").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            } else {
+                Button(action: approve) { BusyLabel(title: "Approve", symbol: approveSymbol, busy: answering == true) }
+                    .buttonStyle(MainButtonStyle())
+            }
+        }
+        .padding(.horizontal, Metrics.margin).padding(.vertical, 14)
+    }
+}
+
+enum Metrics {
+    #if os(macOS)
+    static let margin: CGFloat = 20
+    static let corner: CGFloat = 14
+    static let inset: CGFloat = 14
+    #else
+    static let margin: CGFloat = 16
+    static let corner: CGFloat = 22
+    static let inset: CGFloat = 16
+    #endif
+}
+
+private struct Block<Content: View>: View {
+    let title: LocalizedStringKey
+    let content: Content
+
+    init(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                .padding(.leading, Metrics.inset).accessibilityAddTraits(.isHeader)
+            content.frame(maxWidth: .infinity, alignment: .leading).padding(Metrics.inset)
+                .background(.fill.tertiary, in: .rect(cornerRadius: Metrics.corner))
+        }
+    }
+}
+
+/// Every secret, with those from the same 1Password item together.
+private struct SecretList: View {
+    let secrets: [SecretUse]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(items, id: \.name) { item in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(item.name).font(.title3.bold())
+                    ForEach(item.uses, id: \.secret.variable) { use in
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) { row(use) }.lineLimit(1)
+                            VStack(alignment: .leading, spacing: 1) { row(use) }
+                        }
+                        .font(.subheadline)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ use: (secret: SecretUse, field: String)) -> some View {
+        if !use.field.isEmpty { Text(use.field).foregroundStyle(.secondary) }
+        Text("$" + use.secret.variable).font(.footnote.monospaced()).foregroundStyle(Color("Variable"))
+            .typesettingLanguage(.noHyphens)
+    }
+
+    /// "Item/field" or "Item/section/field". Every part is shown.
+    private var items: [(name: String, uses: [(secret: SecretUse, field: String)])] {
+        secrets.reduce(into: []) { items, secret in
+            let parts = secret.name.split(separator: "/", maxSplits: 1).map(String.init)
+            let use = (secret: secret, field: parts.count > 1 ? parts[1] : "")
+            if let index = items.firstIndex(where: { $0.name == parts.first }) { items[index].uses.append(use) } else {
+                items.append((name: parts.first ?? "", uses: [use]))
+            }
+        }
+    }
+}
+
+/// The exact command. Numbers mark its real lines, so a line that only wraps can't pass for a new one.
+private struct CommandText: View {
+    let request: AccessRequest
+
+    var body: some View {
+        let lines = request.displayCommand.split(separator: "\n", omittingEmptySubsequences: false)
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    if lines.count > 1 {
+                        ZStack(alignment: .trailing) {
+                            Text("\(lines.count)").hidden()
+                            Text("\(index + 1)").foregroundStyle(.tertiary)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    Text(highlighted(line)).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .font(.footnote.monospaced())
+        .typesettingLanguage(.noHyphens)
+        .textSelection(.enabled)
+    }
+
+    /// Marks the variables that hold secrets, to show where they go.
+    private func highlighted(_ line: Substring) -> AttributedString {
+        var text = AttributedString(line)
+        let names = request.secrets.map { NSRegularExpression.escapedPattern(for: $0.variable) }.joined(separator: "|")
+        let plain = String(line)
+        guard let pattern = try? NSRegularExpression(pattern: "\\$?\\b(?:\(names))\\b|\\$\\{#?(?:\(names))\\b[^}]*\\}")
+        else { return text }
+        for match in pattern.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
+            if let range = Range(match.range, in: text) { text[range].foregroundColor = Color("Variable") }
+        }
+        return text
+    }
+}
+
+extension Locale.Language {
+    /// iOS breaks long words with a hyphen that isn't in the text. Text without a language has no hyphenation rules.
+    static let noHyphens = Locale.Language(identifier: "zxx")
+}
+
+private struct DetailList: View {
+    let request: AccessRequest
+    let showsMac: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Detail("Folder") { Text(request.directory) }
+            if showsMac { Detail("Mac") { Text(request.macName) } }
+            if !request.files.isEmpty {
+                Detail("Locked files") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(request.files, id: \.path) { Text($0.path) }
+                        Text("Won't run if changed").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Detail("Asked") { Text("\(request.createdAt, style: .relative) ago") }
+            Detail("Expires") { Text(request.expiresAt, style: .time) }
+        }
+        .typesettingLanguage(.noHyphens)
+    }
+}
+
+private struct Detail<Value: View>: View {
+    let title: LocalizedStringKey
+    let value: Value
+    @Environment(\.dynamicTypeSize) private var typeSize
+    #if os(macOS)
+    private let titleWidth: CGFloat = 76
+    #else
+    @ScaledMetric(relativeTo: .subheadline) private var titleWidth = 92
+    #endif
+
+    init(_ title: LocalizedStringKey, @ViewBuilder value: () -> Value) {
+        self.title = title
+        self.value = value()
+    }
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        layout {
+            Text(title).foregroundStyle(.secondary)
+                .frame(width: typeSize.isAccessibilitySize ? nil : titleWidth, alignment: .leading)
+            value.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.subheadline)
+        .accessibilityElement(children: .combine)
+    }
+}
