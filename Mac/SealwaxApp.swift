@@ -8,10 +8,20 @@ struct SealwaxApp: App {
     private let panel: RequestPanel
 
     init() {
+        if CommandLine.arguments.contains("--check-notifications") { Self.checkNotifications() }
         Installation.quitIfAlreadyRunning()
         let broker = Broker()
         _broker = State(initialValue: broker)
         panel = RequestPanel(broker: broker)
+    }
+
+    /// Prints this account's iCloud subscriptions and quits, without disturbing a running copy.
+    private static func checkNotifications() -> Never {
+        Task.detached {
+            do { print(try await Mailbox().describeSubscriptions().joined(separator: "\n")) } catch { print(error) }
+            exit(0)
+        }
+        dispatchMain()
     }
 
     var body: some Scene {

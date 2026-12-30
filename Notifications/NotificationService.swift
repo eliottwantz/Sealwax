@@ -3,7 +3,7 @@ import SealwaxKit
 import UserNotifications
 
 /// Replaces "Your Mac wants to use a secret." with the request, decrypted on this iPhone.
-/// If anything fails or takes too long, the fixed text stays.
+/// If anything fails or takes too long, the fixed text stays and the subtitle says why.
 final class NotificationService: UNNotificationServiceExtension {
     private var delivery: Delivery?
 
@@ -12,21 +12,31 @@ final class NotificationService: UNNotificationServiceExtension {
     ) {
         let delivery = Delivery(original: request.content, handler: contentHandler)
         self.delivery = delivery
-        guard let id = Mailbox.requestID(from: request.content.userInfo) else { return delivery.finish(nil) }
-        Task { delivery.finish(try? await Self.open(id)) }
+        guard let id = Mailbox.requestID(from: request.content.userInfo) else {
+            return delivery.finish(.failure(Problem("no request in the notification")))
+        }
+        Task {
+            do { delivery.finish(.success(try await Self.open(id))) } catch { delivery.finish(.failure(error)) }
+        }
     }
 
-    override func serviceExtensionTimeWillExpire() { delivery?.finish(nil) }
+    override func serviceExtensionTimeWillExpire() { delivery?.finish(.failure(Problem("iCloud took too long"))) }
 
     private static func open(_ id: UUID) async throws -> AccessRequest {
-        guard let mac = try KeychainStore.read("mac"), let inbox = try KeychainStore.read("inbox"),
-            let box = try await Mailbox().get(Sealed.self, .request, id)
-        else { throw SealwaxError.notPaired }
+        guard let mac = try KeychainStore.read("mac"), let inbox = try KeychainStore.read("inbox")
+        else { throw Problem("the keys weren't found") }
+        guard let box = try await Mailbox().get(Sealed.self, .request, id)
+        else { throw Problem("already answered") }
         return try IncomingRequest(
             box, id: id, inboxKey: EnclaveKey(dataRepresentation: inbox),
             macKey: DevicePublicKey(x963Representation: mac)
         ).request
     }
+}
+
+private struct Problem: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
 }
 
 /// Hands the notification over exactly once, from whichever thread gets there first.
@@ -40,18 +50,21 @@ private final class Delivery: @unchecked Sendable {
         self.handler = handler
     }
 
-    func finish(_ request: AccessRequest?) {
+    func finish(_ result: Result<AccessRequest, any Error>) {
         lock.lock()
         let handler = self.handler
         self.handler = nil
         lock.unlock()
         guard let handler else { return }
-        guard let request, let content = original.mutableCopy() as? UNMutableNotificationContent else {
-            return handler(original)
+        guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return handler(original) }
+        switch result {
+        case .success(let request):
+            content.title = "Use \(request.summary)?"
+            let names = request.secrets.count > 1 ? request.secrets.map(\.name).joined(separator: ", ") + "\n" : ""
+            content.body = names + request.displayCommand
+        case .failure(let error):
+            content.subtitle = "No details: \(error.localizedDescription)"
         }
-        content.title = "Use \(request.summary)?"
-        let names = request.secrets.count > 1 ? request.secrets.map(\.name).joined(separator: ", ") + "\n" : ""
-        content.body = names + request.displayCommand
         handler(content)
     }
 }

@@ -33,7 +33,14 @@ public struct Mailbox: Sendable {
 
     public func get<T: Decodable>(_ type: T.Type, _ kind: Kind, _ id: UUID) async throws -> T? {
         do {
-            let record = try await database.record(for: recordID(kind, id))
+            // Someone is waiting, and a notification extension gets only seconds.
+            let configuration = CKOperation.Configuration()
+            configuration.qualityOfService = .userInitiated
+            configuration.timeoutIntervalForRequest = 15
+            let recordID = recordID(kind, id)
+            let record = try await database.configuredWith(configuration: configuration) {
+                try await $0.record(for: recordID)
+            }
             guard let box = record["box"] as? Data else { throw SealwaxError.protocolError }
             return try JSONDecoder().decode(type, from: box)
         } catch let error as CKError where error.code == .unknownItem {
@@ -74,6 +81,13 @@ public struct Mailbox: Sendable {
                 let box = try? JSONDecoder().decode(Sealed.self, from: data)
             else { return nil }
             return (id, box)
+        }
+    }
+
+    /// What iCloud will send for new requests. For finding out why a notification is missing or plain.
+    public func describeSubscriptions() async throws -> [String] {
+        try await database.allSubscriptions().map {
+            "\($0.subscriptionID): type \($0.subscriptionType.rawValue), mutable content \($0.notificationInfo?.shouldSendMutableContent ?? false)"
         }
     }
 
