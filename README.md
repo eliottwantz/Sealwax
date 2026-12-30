@@ -68,10 +68,19 @@ Reading one from 1Password without approval would need a token that works withou
 - The Mac app keeps its history and a log in `~/Library/Application Support/Sealwax`. Neither ever holds a secret, but
   both hold the commands.
 
-## Release builds
+## Development
 
-Archive the `Sealwax` and `SealwaxPhone` schemes and export them with the `Config/Export-*.plist` files. Both apps use
-iCloud's production environment. Update them together: a request made by one version may not open in another. The
-iPhone's Ad Hoc profile expires, so rebuild it before the date in `embedded.mobileprovision`.
+`mise tasks` lists everything. The ones used most:
 
-If the iPhone is lost, choose **Remove iPhone…** in the Mac app, or delete the service account in 1Password.
+```
+mise run test                # unit tests
+mise run demo:mac long       # look at a screen with made-up data
+mise run install             # put a release build on this Mac and the iPhone
+mise run bump 0.2.0          # new version and build number
+mise run testflight          # upload the iPhone app and write What to Test (commit first)
+mise run request             # try an approval with the dummy secret
+```
+
+Both apps use iCloud's production environment. Update them together: a request made by one version may not open in
+another. TestFlight builds stop working after 90 days. `install:iphone` uses an Ad Hoc profile, which expires on the date
+in `embedded.mobileprovision`.

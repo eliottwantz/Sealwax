@@ -1,0 +1,186 @@
+# Run `mise tasks` for the list. Xcode signs everything with the account it is signed in to.
+
+[vars]
+project = "Sealwax.xcodeproj/project.xcproj"
+
+[tasks.test]
+description = "Run the unit tests"
+dir = "Packages/SealwaxKit"
+run = "swift test"
+
+[tasks."build:mac"]
+description = "Build the Mac app for debugging"
+run = "xcodebuild build -quiet -scheme Sealwax -configuration Debug -derivedDataPath build/macdebug"
+
+[tasks."build:iphone"]
+description = "Build the iPhone app for the simulator"
+run = "xcodebuild build -quiet -scheme SealwaxPhone -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim"
+
+[tasks.build]
+description = "Build both apps for debugging"
+depends = ["build:mac", "build:iphone"]
+
+[tasks."demo:mac"]
+description = "Open the Mac app with made-up data, next to the real one. Ctrl-C closes it"
+depends = ["build:mac"]
+usage = '''
+arg "<screen>" default="one" {
+  choices "unpaired" "pairing" "connect" "loading" "empty" "one" "several" "long" "problem"
+}
+'''
+run = 'build/macdebug/Build/Products/Debug/Sealwax.app/Contents/MacOS/Sealwax -demo "$usage_screen"'
+
+[tasks."demo:iphone"]
+description = "Open the iPhone app with made-up data in a booted simulator"
+depends = ["build:iphone"]
+usage = '''
+arg "<screen>" default="one" {
+  choices "unpaired" "loading" "empty" "one" "several" "long" "problem"
+}
+flag "--udid <udid>" default="booted" help="The simulator to use"
+'''
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+xcrun simctl install "$usage_udid" build/sim/Build/Products/Debug-iphonesimulator/Sealwax.app
+xcrun simctl launch --terminate-running-process "$usage_udid" com.develiott.Sealwax -demo "$usage_screen"
+'''
+
+[tasks."archive:mac"]
+description = "Archive the Mac app"
+run = "xcodebuild archive -quiet -scheme Sealwax -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax -archivePath build/Sealwax.xcarchive -allowProvisioningUpdates"
+
+[tasks."archive:iphone"]
+description = "Archive the iPhone app"
+run = "xcodebuild archive -quiet -scheme SealwaxPhone -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build/release-SealwaxPhone -archivePath build/SealwaxPhone.xcarchive -allowProvisioningUpdates"
+
+[tasks."install:mac"]
+description = "Build the release and replace /Applications/Sealwax.app, restarting it"
+depends = ["archive:mac"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+xcodebuild -exportArchive -quiet -archivePath build/Sealwax.xcarchive -exportPath build/export/Sealwax \
+  -exportOptionsPlist Config/Export-developer-id.plist -allowProvisioningUpdates
+new=build/export/Sealwax/Sealwax.app app=/Applications/Sealwax.app
+codesign --verify --deep --strict "$new"
+# Quitting would stop approved commands and waiting requests.
+if ps -axo args= | grep -qE '^[^ ]*sealwax run '; then
+  echo "A sealwax command is waiting or running. Try again when it's done." >&2
+  exit 1
+fi
+pid=$(ps -axo pid=,comm= | awk -v app="$app/Contents/MacOS/Sealwax" '$2 == app { print $1 }')
+if [ -n "$pid" ]; then
+  kill "$pid"
+  while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+fi
+if [ -e "$app" ]; then
+  mkdir -p build/previous
+  mv "$app" "build/previous/Sealwax-$(date +%Y%m%d-%H%M%S).app"
+fi
+ditto "$new" "$app"
+open -g "$app"
+echo "Installed Sealwax $(defaults read "$app/Contents/Info" CFBundleShortVersionString)"
+'''
+
+[tasks."install:iphone"]
+description = "Build the release and install it on the paired iPhone, without TestFlight"
+depends = ["archive:iphone"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+xcodebuild -exportArchive -quiet -archivePath build/SealwaxPhone.xcarchive -exportPath build/export/SealwaxPhone \
+  -exportOptionsPlist Config/Export-release-testing.plist -allowProvisioningUpdates
+xcrun devicectl list devices -j build/devices.json >/dev/null
+phone=$(python3 -I -c '
+import json
+for device in json.load(open("build/devices.json"))["result"]["devices"]:
+    hardware = device["hardwareProperties"]
+    if hardware.get("deviceType") == "iPhone" and hardware.get("reality") == "physical":
+        print(device["identifier"])
+        break
+')
+[ -n "$phone" ] || { echo "No iPhone found." >&2; exit 1; }
+xcrun devicectl device install app --device "$phone" build/export/SealwaxPhone/Sealwax.ipa
+'''
+
+[tasks.install]
+description = "Install the release on this Mac and the iPhone"
+depends = ["install:mac", "install:iphone"]
+
+[tasks."testflight:notes"]
+description = "Write TestFlight's What to Test notes with Claude Code, from the changes since the last tag"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p build
+last=$(git describe --tags --abbrev=0 2>/dev/null || true)
+{
+  echo "# README"; cat README.md
+  if [ -n "$last" ]; then
+    echo "# Commits since $last"; git log --format='- %s' "$last..HEAD"
+    echo "# Changes since $last"; git diff "$last..HEAD" -- iPhone Notifications Shared Mac '*.swift' | head -c 150000
+  else
+    echo "# This is the first release. All commits:"; git log --format='- %s'
+    echo "# The iPhone app"; cat iPhone/ContentView.swift Shared/RequestBrowser.swift
+  fi
+} > build/notes-input.txt
+# No tools and no settings: it only turns this text into notes.
+claude -p "$(cat Config/testflight-notes.md)" --model claude-sonnet-5-6 --effort medium --tools "" \
+  --setting-sources "" < build/notes-input.txt > build/what-to-test.txt
+[ -s build/what-to-test.txt ] || { echo "Claude Code returned no notes." >&2; exit 1; }
+cat build/what-to-test.txt
+'''
+
+[tasks."testflight:check"]
+description = "Stop if there are uncommitted changes, so that a build always matches a commit"
+hide = true
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+[ -z "$(jj diff --summary)" ] || { echo "Commit your changes first." >&2; exit 1; }
+'''
+
+[tasks.testflight]
+description = "Release the iPhone app to TestFlight, with notes from Claude Code. Run bump and commit first"
+depends = ["testflight:check", "test", "archive:iphone", "testflight:notes"]
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+xcodebuild -exportArchive -archivePath build/SealwaxPhone.xcarchive -exportPath build/export/testflight \
+  -exportOptionsPlist Config/Export-testflight.plist -allowProvisioningUpdates
+# Xcode can't send the notes along with the build.
+pbcopy < build/what-to-test.txt
+echo "Uploaded. The notes are on the clipboard: paste them under What to Test, once Apple has processed the build."
+'''
+
+[tasks.bump]
+description = "Raise the build number, and set the version if one is given"
+usage = 'arg "[version]" help="Such as 0.2.0"'
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+file="{{ vars.project }}"
+if [ -n "${usage_version:-}" ] && ! [[ "$usage_version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+  echo "Not a version: $usage_version" >&2
+  exit 1
+fi
+build=$(sed -nE 's/.*"CURRENT_PROJECT_VERSION": "([0-9]+)".*/\1/p' "$file")
+sed -i '' -E "s/(\"CURRENT_PROJECT_VERSION\": \")[0-9]+/\1$((build + 1))/" "$file"
+if [ -n "${usage_version:-}" ]; then
+  sed -i '' -E "s/(\"MARKETING_VERSION\": \")[^\"]+/\1$usage_version/" "$file"
+fi
+grep -E '"(MARKETING|CURRENT_PROJECT)_VERSION"' "$file"
+'''
+
+[tasks.request]
+description = "Ask for the dummy secret, to try an approval. This notifies the iPhone"
+run = '''~/.local/bin/sealwax run --secret DUMMY="op://Sealwax/Dummy Secret 1/password" -- /bin/sh -c 'echo "value: $DUMMY"' '''
+
+[tasks.icloud]
+description = "Show the iCloud subscriptions and any messages left behind"
+run = "/Applications/Sealwax.app/Contents/MacOS/Sealwax --check-notifications"
+
+[tasks.log]
+description = "Follow the Mac app's log"
+run = 'tail -n 30 -f "$HOME/Library/Application Support/Sealwax/events.log"'
