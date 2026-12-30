@@ -9,6 +9,19 @@ sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- scripts/release.sh
 
 Repeat `--secret` to use several secrets with one approval.
 
+## Install
+
+You need an Apple silicon Mac with macOS 27, an iPhone with iOS 27 on the same Apple account, and 1Password with its `op`
+command-line tool.
+
+1. Download the DMG from [Releases](https://github.com/eliottwantz/Sealwax/releases) and drag Sealwax to Applications.
+   The iPhone app is in a private TestFlight for now.
+2. Open Sealwax on the Mac and scan its code with the iPhone.
+3. In 1Password, create a vault named exactly `Sealwax` and a service account that can only read that vault. Give its
+   token to the Mac app.
+
+This is an early version, and no independent security review has been done yet.
+
 ## How it works
 
 - Secrets stay in the `Sealwax` vault in 1Password. A service account token can read that vault.
@@ -83,7 +96,7 @@ Both apps use iCloud's production environment. Update them together: a request m
 another. TestFlight builds stop working after 90 days. `install:iphone` uses an Ad Hoc profile, which expires on the date
 in `embedded.mobileprovision`.
 
-## Releasing to TestFlight
+## Releasing
 
 1. `mise run version minor` when the version changes (or `major`, `patch`, `1.2.0`), then commit.
 2. Push the commit, then run `mise run release:testflight`. It checks that the commit is on GitHub, runs the tests,
@@ -92,6 +105,9 @@ in `embedded.mobileprovision`.
 3. Run `mise run release:testers`. Claude (Sonnet) writes What to Test from the changes since the previous tag, then
    Sealwax asks you to approve the App Store Connect key. `--group <name>` also gives the build to that group of testers,
    `--notes "<text>"` replaces the text, and `--dry-run` changes nothing.
+
+4. Run `mise run release:mac --publish`. It builds the Mac app from the same tag, has Apple notarize it, and puts the DMG
+   in a GitHub release. Without `--publish` it only makes the DMG.
 
 The key needs the App Manager role. It's in the Sealwax vault as "App Store Connect Key", with the fields `keyid`,
 `issuer_id` and `private_key`, which holds the whole text of the `.p8` file.
