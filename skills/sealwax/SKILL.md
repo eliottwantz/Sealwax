@@ -18,6 +18,8 @@ sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- ./scripts/release.sh -
 - Only the `Sealwax` vault works.
 - Use it instead of `op read`, `op run` and `op item get`. Those prompt on the Mac, where nobody may be.
 
+Values that aren't secret don't belong in Sealwax. Keep them in the project, such as in `.env` or `mise.toml`.
+
 ## Rules
 
 - **Never try to see a secret.** Don't print, encode, split, copy or write it to a file, and don't put it in an

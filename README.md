@@ -20,6 +20,11 @@ Repeat `--secret` to use several secrets with one approval.
 - The Mac app then reads the secret and runs the command itself. The CLI gets only the command's output, with the
   secret hidden.
 
+## Secrets only
+
+Sealwax has no plain items. A value that needs no approval belongs in the project, such as in `.env` or `mise.toml`.
+Reading one from 1Password without approval would need a token that works without approval.
+
 ## Known limits
 
 - An approved command has the secret. It can disguise it in its output or send it elsewhere.
