@@ -20,6 +20,20 @@ Repeat `--secret` to use several secrets with one approval.
 - The Mac app then reads the secret and runs the command itself. The CLI gets only the command's output, with the
   secret hidden.
 
+## Signing commits
+
+`sealwax-sign` signs Git and jj commits with a key made in this Mac's Secure Enclave. The key can't be copied, and signs
+without asking, also while the Mac is locked and when the app isn't running. Any program running as you can use it, but
+only for Git data.
+
+```
+sealwax-sign --create-key    # once, then add the line to GitHub as a signing key
+git config --global gpg.ssh.program /Applications/Sealwax.app/Contents/Helpers/sealwax-sign
+git config --global user.signingkey "key::$(sealwax-sign --public-key)"
+```
+
+jj uses `signing.backends.ssh.program` and `signing.key` the same way.
+
 ## Secrets only
 
 Sealwax has no plain items. A value that needs no approval belongs in the project, such as in `.env` or `mise.toml`.
@@ -36,7 +50,7 @@ Reading one from 1Password without approval would need a token that works withou
 ## Layout
 
 - `Packages/SealwaxKit`: encryption, pairing, requests and iCloud. Test it with `swift test`.
-- `Mac`, `iPhone`, `CLI`: the three programs, built from `Sealwax.xcodeproj`.
+- `Mac`, `iPhone`, `CLI`, `Sign`: the four programs, built from `Sealwax.xcodeproj`.
 - `Notifications`: the iPhone extension that decrypts notifications.
 - `skills/sealwax`: tells AI agents how to use the CLI. Link it into `~/.claude/skills` and `~/.agents/skills`.
 - The Mac app keeps its history and a log in `~/Library/Application Support/Sealwax`. Neither ever holds a secret, but

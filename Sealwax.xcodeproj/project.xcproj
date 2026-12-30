@@ -25,6 +25,7 @@
         { "path": "<PRODUCTS>/Sealwax.app", "id": "55B5CFA830E570B00057CA01", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/sealwax", "id": "55B61BC830E570B0006B405B", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
         { "path": "<PRODUCTS>/SealwaxNotifications.appex", "id": "55FAE4C030E5837400DD6E3E", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "SealwaxPhone/copy/Embed Extensions", "header-preservation": "remove-on-copy" } ] },
+        { "path": "<PRODUCTS>/sealwax-sign", "id": "550ABC5630E59075009B09B0", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
       ],
     },
     { "kind": "folder", "path": "Mac", "target-membership": [ "Sealwax" ] },
@@ -32,6 +33,7 @@
     { "kind": "folder", "path": "CLI", "target-membership": [ "sealwax-cli" ] },
     { "kind": "folder", "path": "Icon", "target-membership": [ "Sealwax", "SealwaxPhone" ] },
     { "kind": "folder", "path": "Notifications", "target-membership": [ "SealwaxNotifications" ] },
+    { "kind": "folder", "path": "Sign", "target-membership": [ "sealwax-sign" ] },
   ],
   "targets": [
     {
@@ -41,6 +43,7 @@
       "product-type": "application",
       "dependencies": [
         "sealwax-cli",
+        "sealwax-sign",
       ],
       "build-phases": [
         "compile-sources",
@@ -170,6 +173,30 @@
         "SDKROOT": "iphoneos",
         "SKIP_INSTALL": "YES",
         "TARGETED_DEVICE_FAMILY": "1",
+      },
+    }, {
+      "name": "sealwax-sign",
+      "id": "550ABC5530E59075009B09B0",
+      "product": "Products/sealwax-sign",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "package-product-members": [
+        {
+          "package": "SealwaxKit",
+          "product-name": "SealwaxKit",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+      "build-settings": {
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "com.develiott.Sealwax.sign",
+        "PRODUCT_MODULE_NAME": "SealwaxSign",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "SKIP_INSTALL": "YES",
       },
     },
   ],

@@ -170,3 +170,48 @@ struct Devices {
     ]
     for list in bad { #expect(throws: SealwaxError.self) { try SecretUse.check(list) } }
 }
+
+#if os(macOS)
+/// Apple's ssh-keygen must accept every signature, and none for other data. The loop covers numbers with leading zeros.
+@Test func sshKeygenAcceptsOurSignatures() throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let key = P256.Signing.PrivateKey()
+    let signers = folder.appending(path: "signers"), signature = folder.appending(path: "sig")
+    try Data("me@example.com \(SSHSignature.publicKeyLine(key.publicKey))\n".utf8).write(to: signers)
+    func verifies(_ message: Data) throws -> Bool {
+        let input = folder.appending(path: "input")
+        try message.write(to: input)
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/ssh-keygen")
+        process.arguments = [
+            "-Y", "verify", "-f", signers.path(percentEncoded: false), "-I", "me@example.com", "-n", "git", "-s",
+            signature.path(percentEncoded: false),
+        ]
+        process.standardInput = try FileHandle(forReadingFrom: input)
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+    var short = 0
+    for index in 0..<2000 {
+        let message = Data("commit \(index)".utf8)
+        var raw = Data()
+        let text = try SSHSignature.make(message: message, namespace: "git", key: key.publicKey) {
+            let made = try key.signature(for: $0)
+            raw = made.rawRepresentation
+            return made
+        }
+        let isShort = raw[0] == 0 || raw[32] == 0
+        guard isShort || index < 5 else { continue }
+        if isShort { short += 1 }
+        try Data(text.utf8).write(to: signature)
+        #expect(try verifies(message))
+        #expect(try !verifies(message + Data([0])))
+    }
+    #expect(short > 0)
+}
+#endif
