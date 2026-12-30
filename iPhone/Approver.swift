@@ -70,10 +70,15 @@ final class Approver {
         guard let macKey else { return }
         do {
             // Repairs notifications if iCloud lost them, or after a move to another iCloud environment.
+            // Not before the requests, which someone is waiting for.
             if !isSubscribed {
-                try await mailbox.prepare()
-                try await mailbox.subscribe()
                 isSubscribed = true
+                Task {
+                    do {
+                        try await mailbox.prepare()
+                        try await mailbox.subscribe()
+                    } catch { isSubscribed = false }
+                }
             }
             let inbox = try EnclavePair(p256: .background(named: SavedItem.inbox), mlkem: .saved())
             // Before the requests, so that a notification for a brand-new one is never taken for an old one.

@@ -17,7 +17,24 @@ public struct Mailbox: Sendable {
 
     public func prepare() async throws {
         guard try await container.accountStatus() == .available else { throw CKError(.notAuthenticated) }
-        _ = try await database.save(CKRecordZone(zoneID: zone))
+        let zone = CKRecordZone(zoneID: zone)
+        _ = try await quickly { try await $0.save(zone) }
+    }
+
+    /// Someone is waiting. On some networks iCloud's connections go silent, and by default each would be given a whole
+    /// minute, so this gives up early and tries again on what is then usually a working connection.
+    private func quickly<T: Sendable>(
+        attempts: Int = 3, _ body: @Sendable (CKDatabase) async throws -> T
+    ) async throws -> T {
+        let configuration = CKOperation.Configuration()
+        configuration.qualityOfService = .userInitiated
+        configuration.timeoutIntervalForRequest = 6
+        configuration.timeoutIntervalForResource = 12
+        for _ in 1..<attempts {
+            do { return try await database.configuredWith(configuration: configuration, body: body) }
+            catch let error as CKError where error.code == .networkFailure { try Task.checkCancellation() }
+        }
+        return try await database.configuredWith(configuration: configuration, body: body)
     }
 
     func recordID(_ kind: Kind, _ id: UUID) -> CKRecord.ID {
@@ -26,22 +43,26 @@ public struct Mailbox: Sendable {
 
     /// Fails if this message already exists, so the first answer wins.
     public func put(_ message: some Encodable, _ kind: Kind, _ id: UUID) async throws {
-        let record = CKRecord(recordType: Self.recordType, recordID: recordID(kind, id))
-        record["kind"] = kind.rawValue
-        record["box"] = try JSONEncoder().encode(message)
-        _ = try await database.save(record)
+        try await save(JSONEncoder().encode(message), kind, recordID(kind, id))
+    }
+
+    private func save(_ box: Data, _ kind: Kind, _ id: CKRecord.ID) async throws {
+        do {
+            try await quickly {
+                let record = CKRecord(recordType: Self.recordType, recordID: id)
+                record["kind"] = kind.rawValue
+                record["box"] = box
+                _ = try await $0.save(record)
+            }
+        } catch let error as CKError where error.code == .serverRecordChanged && error.serverRecord?["box"] == box {
+            // An earlier try arrived, and only its reply was lost.
+        }
     }
 
     public func get<T: Decodable>(_ type: T.Type, _ kind: Kind, _ id: UUID) async throws -> T? {
         do {
-            // Someone is waiting, and a notification extension gets only seconds.
-            let configuration = CKOperation.Configuration()
-            configuration.qualityOfService = .userInitiated
-            configuration.timeoutIntervalForRequest = 15
             let recordID = recordID(kind, id)
-            let record = try await database.configuredWith(configuration: configuration) {
-                try await $0.record(for: recordID)
-            }
+            let record = try await quickly { try await $0.record(for: recordID) }
             guard let box = record["box"] as? Data else { throw SealwaxError.protocolError }
             return try JSONDecoder().decode(type, from: box)
         } catch let error as CKError where error.code == .unknownItem {
@@ -50,22 +71,21 @@ public struct Mailbox: Sendable {
     }
 
     public func delete(_ kind: Kind, _ id: UUID) async throws {
-        do { _ = try await database.deleteRecord(withID: recordID(kind, id)) }
+        let recordID = recordID(kind, id)
+        do { _ = try await quickly { try await $0.deleteRecord(withID: recordID) } }
         catch let error as CKError where error.code == .unknownItem {}
     }
 
     /// Tells the phone that it isn't needed for this request anymore. The marker counts as a request in iCloud, so it
     /// sends a notification, and that runs the extension even when the app was swiped away.
     public func markHandled(_ id: UUID) async throws {
-        let record = CKRecord(recordType: Self.recordType, recordID: handledID(id))
-        record["kind"] = Kind.request.rawValue
-        record["box"] = Data()
-        _ = try await database.save(record)
+        try await save(Data(), .request, handledID(id))
     }
 
     /// The notification has everything it needs in its own data, so the marker can go right after it was sent.
     public func deleteHandledMark(_ id: UUID) async throws {
-        do { _ = try await database.deleteRecord(withID: handledID(id)) }
+        let recordID = handledID(id)
+        do { _ = try await quickly { try await $0.deleteRecord(withID: recordID) } }
         catch let error as CKError where error.code == .unknownItem {}
     }
 
@@ -87,7 +107,8 @@ public struct Mailbox: Sendable {
         var token: CKServerChangeToken?
         var more = true
         while more {
-            let page = try await database.recordZoneChanges(inZoneWith: zone, since: token)
+            let since = token
+            let page = try await quickly { try await $0.recordZoneChanges(inZoneWith: zone, since: since) }
             records += try page.modificationResultsByID.values.map { try $0.get().record }
             token = page.changeToken
             more = page.moreComing
@@ -108,15 +129,16 @@ public struct Mailbox: Sendable {
 
     /// What iCloud will send for new requests. For finding out why a notification is missing or plain.
     public func describeSubscriptions() async throws -> [String] {
-        try await database.allSubscriptions().map {
+        try await quickly { try await $0.allSubscriptions() }.map {
             "\($0.subscriptionID): type \($0.subscriptionType.rawValue), mutable content \($0.notificationInfo?.shouldSendMutableContent ?? false)"
         }
     }
 
     /// The names of all messages in iCloud, to find ones that were left behind.
     public func messageNames() async throws -> [String] {
-        try await database.recordZoneChanges(inZoneWith: zone, since: nil).modificationResultsByID.keys
-            .map(\.recordName)
+        let zone = zone
+        return try await quickly { try await $0.recordZoneChanges(inZoneWith: zone, since: nil).modificationResultsByID.keys
+            .map(\.recordName) }
     }
 
     #if DEBUG
@@ -147,7 +169,7 @@ public struct Mailbox: Sendable {
 
     private func subscribeToRequests() async throws {
         do {
-            _ = try await database.subscription(for: Self.subscriptionID)
+            _ = try await quickly { try await $0.subscription(for: Self.subscriptionID) }
             return
         } catch let error as CKError where error.code == .unknownItem {}
         let subscription = CKQuerySubscription(

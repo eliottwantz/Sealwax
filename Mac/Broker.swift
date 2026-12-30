@@ -308,7 +308,8 @@ final class Broker {
                 if let box {
                     if canWait { try await self.giveHeadStart() }
                     await self.willAskPhone(id)
-                    try await self.deliver(box, request)
+                    // At the same time, because the request can arrive and be answered before iCloud confirms it.
+                    async let _: Void = self.deliver(box, request)
                     return .phone(try await self.answer(to: request))
                 }
                 try await Task.sleep(for: .seconds(Self.lifetime))
@@ -346,8 +347,6 @@ final class Broker {
     private static func persist(_ what: String, _ body: () async throws -> Void) async {
         for attempt in 1...20 {
             do { return try await body() } catch {
-                // Saved by an earlier try whose reply was lost.
-                if (error as? CKError)?.code == .serverRecordChanged { return }
                 Log.write("couldn't \(what), try \(attempt): \(error.localizedDescription)")
                 try? await Task.sleep(for: .seconds(min(attempt * 3, 15)))
             }
@@ -374,8 +373,6 @@ final class Broker {
                 try Task.checkCancellation()
                 // The mailbox may be missing if iCloud was unreachable when the app started.
                 try? await mailbox.prepare()
-                // The first try may have arrived even though its reply was lost.
-                if (try? await mailbox.get(Sealed.self, .request, request.id)) == box { return }
                 Log.write("not delivered yet: \(error.localizedDescription)")
                 try await Task.sleep(for: .seconds(5))
             }
