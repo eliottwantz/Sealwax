@@ -1,0 +1,84 @@
+import CloudKit
+import Foundation
+
+/// Carries sealed messages between the devices through the user's private iCloud database.
+public struct Mailbox: Sendable {
+    public enum Kind: String, Sendable { case pairing, request, answer }
+
+    static let recordType = "Message"
+    let container = CKContainer(identifier: "iCloud.com.develiott.Sealwax")
+    let zone = CKRecordZone.ID(zoneName: "Mail")
+    var database: CKDatabase { container.privateCloudDatabase }
+
+    public init() {}
+
+    public func prepare() async throws {
+        guard try await container.accountStatus() == .available else { throw CKError(.notAuthenticated) }
+        _ = try await database.save(CKRecordZone(zoneID: zone))
+    }
+
+    func recordID(_ kind: Kind, _ id: UUID) -> CKRecord.ID {
+        .init(recordName: "\(kind.rawValue)-\(id.uuidString)", zoneID: zone)
+    }
+
+    /// Fails if this message already exists, so the first answer wins.
+    public func put(_ message: some Encodable, _ kind: Kind, _ id: UUID) async throws {
+        let record = CKRecord(recordType: Self.recordType, recordID: recordID(kind, id))
+        record["kind"] = kind.rawValue
+        record["box"] = try JSONEncoder().encode(message)
+        _ = try await database.save(record)
+    }
+
+    public func get<T: Decodable>(_ type: T.Type, _ kind: Kind, _ id: UUID) async throws -> T? {
+        do {
+            let record = try await database.record(for: recordID(kind, id))
+            guard let box = record["box"] as? Data else { throw SealwaxError.protocolError }
+            return try JSONDecoder().decode(type, from: box)
+        } catch let error as CKError where error.code == .unknownItem {
+            return nil
+        }
+    }
+
+    public func delete(_ kind: Kind, _ id: UUID) async throws {
+        do { _ = try await database.deleteRecord(withID: recordID(kind, id)) }
+        catch let error as CKError where error.code == .unknownItem {}
+    }
+
+    public func requests() async throws -> [(id: UUID, box: Sealed)] {
+        var records: [CKRecord] = []
+        var token: CKServerChangeToken?
+        var more = true
+        while more {
+            let page = try await database.recordZoneChanges(inZoneWith: zone, since: token)
+            records += try page.modificationResultsByID.values.map { try $0.get().record }
+            token = page.changeToken
+            more = page.moreComing
+        }
+        let answered = Set(records.filter { $0["kind"] == Kind.answer.rawValue }.map {
+            $0.recordID.recordName.dropFirst("answer-".count)
+        })
+        return records.compactMap { record in
+            guard record["kind"] == Kind.request.rawValue, let data = record["box"] as? Data else { return nil }
+            let name = record.recordID.recordName.dropFirst("request-".count)
+            guard !answered.contains(name), let id = UUID(uuidString: String(name)),
+                let box = try? JSONDecoder().decode(Sealed.self, from: data)
+            else { return nil }
+            return (id, box)
+        }
+    }
+
+    /// Asks iCloud to notify this device about new requests. The text is fixed: iCloud can't read the request.
+    /// A message must have been saved before, or iCloud doesn't know the record type yet.
+    public func subscribeToRequests() async throws {
+        let subscription = CKQuerySubscription(
+            recordType: Self.recordType, predicate: NSPredicate(format: "kind == %@", Kind.request.rawValue),
+            subscriptionID: "requests", options: .firesOnRecordCreation)
+        subscription.zoneID = zone
+        let info = CKSubscription.NotificationInfo()
+        info.title = "Approval needed"
+        info.alertBody = "Your Mac wants to use a secret."
+        info.soundName = "default"
+        subscription.notificationInfo = info
+        _ = try await database.save(subscription)
+    }
+}

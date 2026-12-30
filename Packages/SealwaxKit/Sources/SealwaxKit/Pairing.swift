@@ -1,0 +1,80 @@
+import CryptoKit
+import Foundation
+
+/// Shown by the Mac as a QR code. The one-time code proves to the Mac that the phone saw its screen.
+public struct PairingOffer: Codable, Sendable {
+    static let prefix = "sealwax-pair:"
+    public var id: UUID
+    public var macKey: Data
+    public var code: Data
+
+    public init(macKey: DevicePublicKey) {
+        id = UUID()
+        self.macKey = macKey.x963Representation
+        code = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    public var text: String {
+        get throws { Self.prefix + (try JSONEncoder().encode(self)).base64EncodedString() }
+    }
+
+    public init(text: String) throws {
+        guard text.hasPrefix(Self.prefix), let data = Data(base64Encoded: String(text.dropFirst(Self.prefix.count)))
+        else { throw SealwaxError.notAPairingCode }
+        self = try JSONDecoder().decode(Self.self, from: data)
+        _ = try DevicePublicKey(x963Representation: macKey)
+    }
+}
+
+public struct PairedPhone: Codable, Sendable {
+    public var name: String
+    /// Opens requests without Face ID, so that they can be shown.
+    public var inboxKey: Data
+    /// Unlocks secrets. The phone's Secure Enclave uses it only after Face ID.
+    public var approvalKey: Data
+
+    public init(name: String, inboxKey: DevicePublicKey, approvalKey: DevicePublicKey) {
+        self.name = name
+        self.inboxKey = inboxKey.x963Representation
+        self.approvalKey = approvalKey.x963Representation
+    }
+
+    public func sealed(for offer: PairingOffer) throws -> Sealed {
+        var sender = try HPKE.Sender(
+            recipientKey: DevicePublicKey(x963Representation: offer.macKey), ciphersuite: Sealing.suite,
+            info: Sealing.info(.pairing, Data(offer.id.uuidString.utf8)),
+            presharedKey: SymmetricKey(data: offer.code), presharedKeyIdentifier: Data(offer.id.uuidString.utf8))
+        return Sealed(encapsulatedKey: sender.encapsulatedKey, ciphertext: try sender.seal(JSONEncoder().encode(self)))
+    }
+
+    public static func open<K: HPKEDiffieHellmanPrivateKey>(
+        _ box: Sealed, offer: PairingOffer, macKey: K
+    ) throws -> PairedPhone where K.PublicKey == DevicePublicKey {
+        var recipient = try HPKE.Recipient(
+            privateKey: macKey, ciphersuite: Sealing.suite,
+            info: Sealing.info(.pairing, Data(offer.id.uuidString.utf8)), encapsulatedKey: box.encapsulatedKey,
+            presharedKey: SymmetricKey(data: offer.code), presharedKeyIdentifier: Data(offer.id.uuidString.utf8))
+        let phone = try JSONDecoder().decode(Self.self, from: recipient.open(box.ciphertext))
+        _ = try DevicePublicKey(x963Representation: phone.inboxKey)
+        _ = try DevicePublicKey(x963Representation: phone.approvalKey)
+        return phone
+    }
+}
+
+public enum SealwaxError: LocalizedError, Equatable {
+    case notAPairingCode, notPaired, notConnected, badReference(String), expired, denied, commandNotFound(String), secretUnavailable(String), protocolError
+
+    public var errorDescription: String? {
+        switch self {
+        case .notAPairingCode: "This isn't a Sealwax pairing code."
+        case .notPaired: "No iPhone is paired yet."
+        case .notConnected: "1Password isn't connected yet."
+        case .badReference(let text): "Not a secret in the Sealwax vault: \(text)"
+        case .expired: "The request expired."
+        case .denied: "The request was denied."
+        case .commandNotFound(let name): "Command not found: \(name)"
+        case .secretUnavailable(let reason): "1Password didn't return the secret: \(reason)"
+        case .protocolError: "Sealwax received a message it doesn't understand."
+        }
+    }
+}

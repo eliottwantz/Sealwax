@@ -1,0 +1,83 @@
+import CryptoKit
+import LocalAuthentication
+import SealwaxKit
+import SwiftUI
+import UserNotifications
+
+@MainActor @Observable
+final class Approver {
+    private(set) var macKey: DevicePublicKey?
+    private(set) var requests: [IncomingRequest] = []
+    private(set) var busy = false
+    var problem: String?
+    private let mailbox = Mailbox()
+
+    init() {
+        do {
+            macKey = try KeychainStore.read("mac").map { try DevicePublicKey(x963Representation: $0) }
+        } catch { problem = error.localizedDescription }
+    }
+
+    func pair(with text: String) async {
+        await work {
+            let offer = try PairingOffer(text: text)
+            let inbox = try EnclaveKey.background(named: "inbox")
+            let approval = try EnclaveKey.biometric()
+            try KeychainStore.write(approval.dataRepresentation, "approval")
+            let phone = PairedPhone(
+                name: UIDevice.current.name, inboxKey: inbox.publicKey, approvalKey: approval.publicKey)
+            try await self.mailbox.prepare()
+            try await self.mailbox.put(phone.sealed(for: offer), .pairing, offer.id)
+            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            try await self.mailbox.subscribeToRequests()
+            try KeychainStore.write(offer.macKey, "mac")
+            self.macKey = try DevicePublicKey(x963Representation: offer.macKey)
+        }
+    }
+
+    func refresh() async {
+        guard let macKey else { return }
+        do {
+            let inbox = try EnclaveKey.background(named: "inbox")
+            requests = try await mailbox.requests()
+                .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey) }
+                .filter { $0.request.expiresAt > .now }
+                .sorted { $0.request.createdAt < $1.request.createdAt }
+            problem = nil
+        } catch { problem = error.localizedDescription }
+    }
+
+    func approve(_ incoming: IncomingRequest) async {
+        await work {
+            guard let saved = try KeychainStore.read("approval") else { throw SealwaxError.notPaired }
+            // One Face ID check covers this approval only: the context is thrown away afterwards.
+            let context = LAContext()
+            defer { context.invalidate() }
+            try await context.evaluateAccessControl(
+                EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
+                localizedReason: "Let one command use \(incoming.request.reference)")
+            let key = try EnclaveKey(dataRepresentation: saved, authenticationContext: context)
+            try await self.mailbox.put(incoming.approve(with: key), .answer, incoming.id)
+            self.requests.removeAll { $0.id == incoming.id }
+        }
+    }
+
+    func deny(_ incoming: IncomingRequest) async {
+        await work {
+            let inbox = try EnclaveKey.background(named: "inbox")
+            try await self.mailbox.put(incoming.deny(with: inbox), .answer, incoming.id)
+            self.requests.removeAll { $0.id == incoming.id }
+        }
+    }
+
+    private func work(_ body: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            try await body()
+            problem = nil
+        } catch let error as LAError where error.code == .userCancel {
+        } catch { problem = error.localizedDescription }
+    }
+}
