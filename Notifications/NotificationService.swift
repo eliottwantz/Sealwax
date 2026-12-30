@@ -59,9 +59,10 @@ private final class Delivery: @unchecked Sendable {
         guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return handler(original) }
         switch result {
         case .success(let request):
-            content.title = "Use \(request.summary)?"
-            let names = request.secrets.count > 1 ? request.secrets.map(\.name).joined(separator: ", ") + "\n" : ""
-            content.body = names + request.displayCommand
+            // The name gets its own line, because a title is cut off after a few words.
+            content.title = request.secrets.count == 1 ? "Use a secret?" : "Use \(request.secrets.count) secrets?"
+            content.subtitle = request.secrets.map(\.name).joined(separator: ", ")
+            content.body = request.displayCommand
         case .failure(let error):
             content.subtitle = "No details: \(error.localizedDescription)"
         }
