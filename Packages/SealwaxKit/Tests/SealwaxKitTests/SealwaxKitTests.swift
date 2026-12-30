@@ -163,20 +163,118 @@ struct Devices {
     #expect(throws: SealwaxError.noTouchID) { try ask(nil).secret(approvedWith: touch) }
 }
 
+/// A folder with made-up files, removed at the end.
+final class Folder {
+    let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    var path: String { url.path(percentEncoded: false) }
+    init() throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    deinit { try? FileManager.default.removeItem(at: url) }
+    func write(_ name: String, _ text: String) throws {
+        let file = url.appending(path: name)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+    func lock(_ command: String...) throws -> LockedFiles { try LockedFiles(command: command, directory: path) }
+}
+
 @Test func aChangedScriptIsNoticed() throws {
-    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let script = folder.appending(path: "release.sh")
-    try Data("echo good".utf8).write(to: script)
-    let files = try FileFingerprint.of(
-        ["/bin/sh", "release.sh", "--flag", "missing.txt", "."], directory: folder.path(percentEncoded: false))
-    #expect(files.map { URL(filePath: $0.path).lastPathComponent } == ["sh", "release.sh"])
-    for file in files { try file.check() }
-    try Data("echo evil".utf8).write(to: script)
-    #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
-    try FileManager.default.removeItem(at: script)
-    #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
+    let folder = try Folder()
+    try folder.write("release.sh", "echo good")
+    let locked = try folder.lock("/bin/sh", "release.sh", "--flag", "missing.txt", ".")
+    #expect(locked.files.map { URL(filePath: $0.path).lastPathComponent } == ["sh", "release.sh"])
+    try locked.check()
+    try folder.write("release.sh", "echo evil")
+    #expect(throws: SealwaxError.self) { try locked.check() }
+    try FileManager.default.removeItem(at: folder.url.appending(path: "release.sh"))
+    #expect(throws: SealwaxError.self) { try locked.check() }
+}
+
+/// The file that is shown and checked must be the one that the command opens.
+@Test func linksAreFollowedLikeTheCommandDoes() throws {
+    let folder = try Folder()
+    try folder.write("release.sh", "echo good")
+    try folder.write("other/release.sh", "echo evil")
+    try folder.write("other/sub/file", "")
+    let link = folder.url.appending(path: "link")
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.url.appending(path: "other/sub"))
+    let locked = try folder.lock("/bin/sh", "link/../release.sh")
+    #expect(locked.files[1].path.hasSuffix("/other/release.sh"))
+    try locked.check()
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder.url.appending(path: "other"))
+    #expect(throws: SealwaxError.self) { try locked.check() }
+}
+
+@Test func aFileThatAppearsLaterIsNoticed() throws {
+    let folder = try Folder()
+    let locked = try folder.lock("/bin/sh", "later.sh")
+    try locked.check()
+    try folder.write("later.sh", "echo evil")
+    #expect(throws: SealwaxError.self) { try locked.check() }
+}
+
+@Test func filesInOptionsAreLocked() throws {
+    let folder = try Folder()
+    for name in ["a", "b", "c"] { try folder.write(name, name) }
+    let locked = try folder.lock("/bin/sh", "--file=a", "@b", "--data=@c")
+    #expect(locked.files.dropFirst().map { URL(filePath: $0.path).lastPathComponent } == ["a", "b", "c"])
+}
+
+@Test func addedVariablesAreShownAndBound() throws {
+    let d = Devices()
+    let out = try OutgoingRequest(
+        item: VaultItem(name: "A", secret: Data([1]), approvalKey: d.approval.publicKey),
+        secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "x.sh"],
+        directory: "/", environment: ["PATH": "/tmp/p:/bin", "BASH_ENV": "/tmp/e v"], macName: "Mac", lifetime: 60,
+        replyKey: .make())
+    #expect(out.request.displayCommand == "BASH_ENV='/tmp/e v' PATH=/tmp/p:/bin /bin/sh x.sh")
+    let seen = try IncomingRequest(
+        out.sealed(from: d.mac, to: d.phone), id: out.request.id, inboxKey: d.inbox, macKey: d.mac.publicKey)
+    #expect(seen.request.environment == out.request.environment)
+}
+
+@Test func badVariablesAreRefused() throws {
+    let secrets = [SecretUse(variable: "TOKEN", reference: "op://Sealwax/One/key")]
+    try SecretUse.check(["A": "1"], besides: secrets)
+    for bad in [["TOKEN": "x"], ["A=B": "x"], ["": "x"], ["A": "x\0y"], ["A\u{202E}": "x"]] {
+        #expect(throws: SealwaxError.self) { try SecretUse.check(bad, besides: secrets) }
+    }
+}
+
+@Test func nothingInARequestCanHide() {
+    for hidden in ["\u{3164}", "\u{2800}", "\u{034F}", "\u{FE0F}", "\u{A0}", "\u{3000}", "\u{202E}", "\u{200B}", "\u{E0041}"] {
+        #expect(Visible.text("a" + hidden + "b").hasPrefix("a\\u{"))
+        #expect(Visible.text("a" + hidden + "b", lines: true).hasPrefix("a\\u{"))
+    }
+    #expect(Visible.text("/a\n/b\tc") == "/a\\u{a}/b\\u{9}c")
+    #expect(Visible.text("x" + String(repeating: " ", count: 3000) + "; evil", lines: true) == "x[3000 spaces]; evil")
+    #expect(Visible.text("    if é 日本 'x'", lines: true) == "    if é 日本 'x'")
+    #expect(Visible.argument("it's\u{A0}") == "'it'\\''s\\u{a0}'")
+}
+
+@Test func pairingCodesDifferForAnotherPhone() {
+    let a = Devices(), b = Devices(), mac = a.mac.publicKey
+    #expect(a.phone.confirmation(with: mac) == a.phone.confirmation(with: mac))
+    #expect(a.phone.confirmation(with: mac).wholeMatch(of: /\d{3} \d{3}/) != nil)
+    #expect(a.phone.confirmation(with: mac) != b.phone.confirmation(with: mac))
+    #expect(a.phone.confirmation(with: mac) != a.phone.confirmation(with: b.mac.publicKey))
+}
+
+@Test func otherFormsOfASecretAreMasked() throws {
+    let secret = "p@ss/w\u{f6}rd \"with\" 100% of the made-up characters, and long enough to be wrapped twice when encoded"
+    func masked(_ text: String, _ stored: String) -> String {
+        var masker = Masker(secrets: [Data(stored.utf8)])
+        return String(decoding: masker.mask(Data(text.utf8)) + masker.finish(), as: UTF8.self)
+    }
+    let percent = secret.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        .replacing("%2D", with: "-").replacing("%2E", with: ".")
+    #expect(masked("[\(secret)]", secret + "\n") == "[<secret>]")
+    #expect(masked(percent, secret) == "<secret>")
+    #expect(masked(Data((secret + "\n").utf8).base64EncodedString(), secret) == "<secret>")
+    #expect(masked(String(decoding: try JSONEncoder().encode([secret]), as: UTF8.self), secret) == "[\"<secret>\"]")
+    let wrapped = Data(secret.utf8).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+    // The last line has only a few characters, too common to hide.
+    #expect(masked(wrapped, secret).split(separator: "\n").dropLast() == ["<secret>", "<secret>"])
 }
 
 @Test func everySecretIsMaskedEvenLineByLine() {

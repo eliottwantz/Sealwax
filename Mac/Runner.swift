@@ -1,19 +1,27 @@
 import Foundation
 import SealwaxKit
-import Security
 
 /// Runs programs for Sealwax. Secrets go only into the child's environment.
 enum Runner {
+    /// What every command gets. The caller's own variables could change what an approved command does, so they are
+    /// dropped, and `--env` adds some back where the user can see them. System folders come first in the path, because
+    /// other programs can write to the rest.
+    static var baseEnvironment: [String: String] {
+        [
+            "HOME": NSHomeDirectory(), "USER": NSUserName(), "LOGNAME": NSUserName(), "SHELL": "/bin/zsh",
+            "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8",
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+        ]
+    }
+
     static func resolve(_ name: String, path: String?, directory: String) throws -> String {
-        let base = URL(filePath: directory, directoryHint: .isDirectory)
+        // Joined as text, because `link/..` isn't always the folder that it looks like.
+        func absolute(_ path: String) -> String { path.hasPrefix("/") ? path : directory + "/" + path }
         let candidates =
             name.contains("/")
-            ? [URL(filePath: name, relativeTo: base)]
-            : (path ?? "/usr/bin:/bin").split(separator: ":").map {
-                URL(filePath: String($0), relativeTo: base).appending(path: name)
-            }
-        for candidate in candidates {
-            let file = candidate.standardizedFileURL.path(percentEncoded: false)
+            ? [absolute(name)]
+            : (path ?? "/usr/bin:/bin").split(separator: ":").map { absolute(String($0)) + "/" + name }
+        for file in candidates {
             var isFolder: ObjCBool = false
             if FileManager.default.fileExists(atPath: file, isDirectory: &isFolder), !isFolder.boolValue,
                 FileManager.default.isExecutableFile(atPath: file)
@@ -54,50 +62,6 @@ enum Runner {
         process.waitUntilExit()
         return process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
     }
-}
-
-/// Reads one secret from 1Password with the service account token that an approval unlocked.
-enum OnePassword {
-    static let requirement =
-        #"anchor apple generic and identifier "com.1password.op" and certificate leaf[subject.OU] = "2BUA8C4S2C""#
-
-    /// The token goes to this program, so it must really be 1Password's.
-    static func findTool() throws -> String {
-        for path in ["/opt/homebrew/bin/op", "/usr/local/bin/op"] {
-            let file = URL(filePath: path).resolvingSymlinksInPath()
-            var code: SecStaticCode?
-            var rule: SecRequirement?
-            guard SecStaticCodeCreateWithPath(file as CFURL, [], &code) == errSecSuccess, let code,
-                SecRequirementCreateWithString(requirement as CFString, [], &rule) == errSecSuccess,
-                SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), rule) == errSecSuccess
-            else { continue }
-            return file.path(percentEncoded: false)
-        }
-        throw SealwaxError.secretUnavailable("1Password's op tool wasn't found.")
-    }
-
-    static func read(_ reference: String, token: Data) throws -> Data {
-        let collected = Collector(), errors = Collector()
-        let status = try Runner.run(
-            [findTool(), "read", "--no-newline", reference], directory: "/",
-            environment: [
-                "HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin",
-                "OP_SERVICE_ACCOUNT_TOKEN": String(decoding: token, as: UTF8.self),
-            ],
-            output: collected.add, errorOutput: errors.add)
-        guard status == 0, !collected.data.isEmpty else {
-            throw SealwaxError.secretUnavailable(
-                String(decoding: errors.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        return collected.data
-    }
-}
-
-final class Collector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage = Data()
-    var data: Data { lock.withLock { storage } }
-    func add(_ more: Data) { lock.withLock { storage.append(more) } }
 }
 
 /// The running command, or a note that it must not start.

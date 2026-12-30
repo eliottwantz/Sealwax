@@ -38,27 +38,39 @@ public struct SecretUse: Codable, Sendable, Hashable {
     }
 
     /// The reference without the vault, which is always the same.
-    public var name: String { reference.hasPrefix(Self.vault) ? String(reference.dropFirst(Self.vault.count)) : reference }
+    public var name: String {
+        Visible.text(reference.hasPrefix(Self.vault) ? String(reference.dropFirst(Self.vault.count)) : reference)
+    }
 
     /// Refuses other vaults, hidden characters, bad variable names and a variable that is set twice.
     public static func check(_ secrets: [SecretUse]) throws {
         guard (1...20).contains(secrets.count) else { throw SealwaxError.badSecrets("Ask for 1 to 20 secrets.") }
         for secret in secrets {
-            let hidden = secret.reference.unicodeScalars.contains {
-                switch $0.properties.generalCategory {
-                case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned: true
-                default: false
-                }
-            }
-            guard secret.reference.hasPrefix(vault), !hidden else { throw SealwaxError.badReference(secret.reference) }
-            guard secret.variable.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil else {
-                throw SealwaxError.badSecrets("Not a variable name: \(secret.variable)")
+            guard secret.reference.hasPrefix(vault), !secret.reference.unicodeScalars.contains(where: Visible.isHidden)
+            else { throw SealwaxError.badReference(Visible.text(secret.reference)) }
+            guard isVariableName(secret.variable) else {
+                throw SealwaxError.badSecrets("Not a variable name: \(Visible.text(secret.variable))")
             }
         }
         guard Set(secrets.map(\.variable)).count == secrets.count else {
             throw SealwaxError.badSecrets("Each secret needs its own variable.")
         }
     }
+
+    /// Refuses a variable that is no name, or that also holds a secret.
+    public static func check(_ environment: [String: String], besides secrets: [SecretUse]) throws {
+        guard environment.count <= 50 else { throw SealwaxError.badSecrets("Add at most 50 variables.") }
+        for (name, value) in environment {
+            guard isVariableName(name), !value.contains("\0") else {
+                throw SealwaxError.badSecrets("Not a variable: \(Visible.text(name))")
+            }
+            guard !secrets.contains(where: { $0.variable == name }) else {
+                throw SealwaxError.badSecrets("\(name) already holds a secret.")
+            }
+        }
+    }
+
+    private static func isVariableName(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil }
 }
 
 /// What the phone shows and approves. The answer is bound to the hash of these exact bytes.
@@ -71,6 +83,8 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var secrets: [SecretUse]
     public var command: [String]
     public var directory: String
+    /// Variables that the command gets on top of the fixed ones and the secrets.
+    public var environment: [String: String]
     /// The program and the files named in its arguments. They must be unchanged when the command starts.
     public var files: [FileFingerprint]
     /// The name of the vault item that `wrappedKey` opens.
@@ -81,26 +95,17 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     /// Such as "Item/field" or "3 secrets".
     public var summary: String { secrets.count == 1 ? secrets[0].name : "\(secrets.count) secrets" }
 
-    /// The command with every argument quoted and unprintable characters spelled out. Line breaks and tabs stay as they
-    /// are, so that a script can be read.
+    /// The command as a shell would take it: added variables, then the program and its arguments. Everything that could
+    /// mislead is spelled out. Line breaks and tabs stay, so that a script can be read.
     public var displayCommand: String {
-        command.map { argument in
-            let plain = !argument.isEmpty && argument.unicodeScalars.allSatisfy {
-                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_./:=@%+,".unicodeScalars.contains($0))
-            }
-            if plain { return argument }
-            var text = ""
-            for scalar in argument.unicodeScalars {
-                switch scalar.properties.generalCategory {
-                case .control where scalar == "\n" || scalar == "\t": text += String(scalar)
-                case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned, .surrogate:
-                    text += "\\u{" + String(scalar.value, radix: 16) + "}"
-                default:
-                    text += scalar == "'" ? "'\\''" : String(scalar)
-                }
-            }
-            return "'" + text + "'"
-        }.joined(separator: " ")
+        (environment.sorted { $0.key < $1.key }.map { "\($0.key)=\(Visible.argument($0.value))" }
+            + command.map(Visible.argument)).joined(separator: " ")
+    }
+
+    /// The start of the command on one line, for a prompt that has room for little more.
+    public var shortCommand: String {
+        let line = Visible.text(displayCommand)
+        return line.count > 80 ? line.prefix(80) + "…" : line
     }
 }
 
@@ -113,12 +118,13 @@ where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
     let replyKey: HybridKey<P, M>
 
     public init(
-        item: VaultItem, secrets: [SecretUse], command: [String], directory: String, files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
+        item: VaultItem, secrets: [SecretUse], command: [String], directory: String,
+        environment: [String: String] = [:], files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
         replyKey: HybridKey<P, M>, now: Date = .now
     ) throws {
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
-            command: command, directory: directory, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
+            command: command, directory: directory, environment: environment, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
             replyKey: replyKey.publicKey)
         self.item = item
         self.replyKey = replyKey

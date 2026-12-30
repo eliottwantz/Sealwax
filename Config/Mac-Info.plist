@@ -12,5 +12,8 @@
 	<true/>
 	<key>SURequireSignedFeed</key>
 	<true/>
+	<!-- Never fall back to an update that only has the Developer ID signature. -->
+	<key>SUSignedFeedFailureExpirationInterval</key>
+	<integer>0</integer>
 </dict>
 </plist>

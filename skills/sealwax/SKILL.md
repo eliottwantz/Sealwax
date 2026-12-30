@@ -16,6 +16,9 @@ sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- ./scripts/release.sh -
 - Repeat `--secret` for more secrets. One approval covers them all, so ask for everything in one run.
 - Quote the reference: item names can contain spaces.
 - Only the `Sealwax` vault works.
+- The command does **not** get your environment, only `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG` and a standard `PATH`. Add
+  what it needs with `--env NAME` (your current value) or `--env NAME=value`. The user sees each one, so add only what is
+  needed. If a tool isn't found, such as one from mise or npm, add `--env PATH`.
 - Use it instead of `op read`, `op run` and `op item get`. Those prompt on the Mac, where nobody may be.
 
 Values that aren't secret don't belong in Sealwax. Keep them in the project, such as in `.env` or `mise.toml`.
@@ -29,7 +32,7 @@ Values that aren't secret don't belong in Sealwax. Keep them in the project, suc
   project over a long `sh -c '...'`, and say in your message what you are about to run and why.
 - **Do everything else first.** Build, test and check outside Sealwax, and run only the step that needs the secret.
 - **Don't change the script after asking.** Sealwax refuses to run if the program, or a file named in the arguments,
-  changed since the request.
+  changed or appeared since the request.
 - **If the user denies, stop and ask.** Don't send the same request again, or work around it.
 
 ## Waiting
@@ -71,5 +74,6 @@ command's.
 | `Not run: ... changed after the request` | A file changed. Check why, then ask again |
 | `Not a secret in the Sealwax vault` | Ask the user for the right reference |
 | `1Password didn't return the secret` | Usually a wrong item or field name. Ask the user |
+| `... isn't set` | You passed `--env NAME` for a variable you don't have |
 | `1Password isn't connected yet` | Only the user can connect it, in the Sealwax app |
 | `sealwax: command not found` | Use `/Applications/Sealwax.app/Contents/Helpers/sealwax` |

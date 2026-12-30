@@ -12,6 +12,8 @@ struct RequestBrowser: View {
     let deny: (AccessRequest) -> Void
     let approve: (AccessRequest) -> Void
     @State private var selection: UUID?
+    /// The request that took the place of one that ended while it was on screen.
+    @State private var replacement: UUID?
 
     var body: some View {
         // Stays on the same request when others arrive or go.
@@ -20,6 +22,12 @@ struct RequestBrowser: View {
             let request = requests[index]
             VStack(spacing: 0) {
                 if requests.count > 1 { switcher(index) }
+                if replacement == request.id {
+                    Label("The last request ended. This is another one.", systemImage: "arrow.right.circle.fill")
+                        .font(.subheadline.weight(.medium)).foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Metrics.margin).padding(.bottom, 10)
+                }
                 RequestPage(
                     request: request, showsMac: showsMac,
                     answering: answering?.id == request.id ? answering?.approved : nil, approveSymbol: approveSymbol,
@@ -28,7 +36,10 @@ struct RequestBrowser: View {
                 .id(request.id)
             }
             .onAppear { selection = request.id }
-            .onChange(of: request.id) { selection = request.id }
+            .onChange(of: request.id) { old, new in
+                selection = new
+                replacement = requests.contains { $0.id == old } ? nil : new
+            }
         }
     }
 
@@ -61,6 +72,9 @@ private struct RequestPage: View {
     let deny: () -> Void
     let approve: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// False for a moment, so that a tap meant for the request before can't approve this one.
+    @State private var isSettled = false
+    @State private var hasMore = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -73,11 +87,26 @@ private struct RequestPage: View {
                 .padding(.horizontal, Metrics.margin).padding(.vertical, 8)
             }
             .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: Bool.self) {
+                $0.contentSize.height - $0.visibleRect.maxY > 24
+            } action: { hasMore = $1 }
             #if os(macOS)
             .frame(maxHeight: 560)
             .fixedSize(horizontal: false, vertical: true)
             #endif
+            .overlay(alignment: .bottom) {
+                if hasMore {
+                    Label("More below", systemImage: "chevron.down")
+                        .font(.footnote.weight(.semibold)).padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(.regularMaterial, in: .capsule).padding(.bottom, 4)
+                        .allowsHitTesting(false)
+                }
+            }
             buttons
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.8))
+            isSettled = true
         }
     }
 
@@ -93,7 +122,7 @@ private struct RequestPage: View {
                 Text("Approve on your iPhone").foregroundStyle(.secondary).frame(maxWidth: .infinity)
             } else {
                 Button(action: approve) { BusyLabel(title: "Approve", symbol: approveSymbol, busy: answering == true) }
-                    .buttonStyle(MainButtonStyle())
+                    .buttonStyle(MainButtonStyle()).disabled(!isSettled)
             }
         }
         .padding(.horizontal, Metrics.margin).padding(.vertical, 14)
@@ -221,12 +250,12 @@ private struct DetailList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Detail("Folder") { Text(request.directory) }
-            if showsMac { Detail("Mac") { Text(request.macName) } }
+            Detail("Folder") { Text(Visible.text(request.directory)) }
+            if showsMac { Detail("Mac") { Text(Visible.text(request.macName)) } }
             if !request.files.isEmpty {
                 Detail("Locked files") {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(request.files, id: \.path) { Text($0.path) }
+                        ForEach(request.files, id: \.path) { Text(Visible.text($0.path)) }
                         Text("Won't run if changed").foregroundStyle(.secondary)
                     }
                 }

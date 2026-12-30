@@ -42,6 +42,9 @@ xcrun stapler validate -q "$app"
 spctl --assess --type execute "$app"
 # Starts it without disturbing a running copy, because a signed app can still crash at launch.
 "$app/Contents/MacOS/Sealwax" --check-notifications >/dev/null
+# The helper must start, be accepted by the app, and still have the protections it was built with.
+"$app/Contents/MacOS/Sealwax" --check-helper | grep -q 'invalid service account token'
+codesign -d --verbose=2 "$app/Contents/Helpers/sealwax-secrets" 2>&1 | grep -q 'flags=.*restrict,runtime'
 
 ln -s /Applications "$output/dmg/Applications"
 dmg="$output/Sealwax-$version-$build.dmg"
@@ -52,11 +55,10 @@ echo "Made $dmg"
 if [ "${usage_publish:-}" = true ]; then
   updates="$output/updates"
   mkdir "$updates"
-  cp "$dmg" "$updates/"
-  printf '%s\n' "$usage_notes" > "$updates/Sealwax-$version-$build.md"
   sealwax run --secret 'SPARKLE_KEY=op://Sealwax/Sealwax update key/password' -- .mise/lib/appcast.sh \
-    build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast "$updates" \
-    "https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/"
+    build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast "$dmg" \
+    "$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)" "$usage_notes" \
+    "https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/" "$updates/appcast.xml"
   # Installed copies refuse an update without a signature.
   grep -q 'sparkle:edSignature=' "$updates/appcast.xml"
   grep -q '^edSignature: ' "$updates/appcast.xml"

@@ -11,6 +11,8 @@ final class Broker {
     private(set) var phone: PairedPhone?
     private(set) var access: VaultItem?
     private(set) var offer: PairingOffer?
+    /// An iPhone that answered the pairing code, until the user confirms that it's theirs.
+    private(set) var candidate: (phone: PairedPhone, code: String)?
     private(set) var problem: String?
     private(set) var waiting: [AccessRequest] = [] {
         didSet { if waiting.isEmpty != oldValue.isEmpty { onWaitingChange(!waiting.isEmpty) } }
@@ -38,9 +40,10 @@ final class Broker {
         #if DEBUG
         if let demo = Demo.current {
             history = History(demo: demo.history)
-            phone = demo == .unpaired || demo == .pairing ? nil : Demo.phone
-            access = [.unpaired, .pairing, .connect].contains(demo) ? nil : Demo.access
+            phone = [.unpaired, .pairing, .confirm].contains(demo) ? nil : Demo.phone
+            access = [.unpaired, .pairing, .confirm, .connect].contains(demo) ? nil : Demo.access
             offer = demo == .pairing ? PairingOffer(macKey: Demo.mac.publicKey) : nil
+            candidate = demo == .confirm ? (Demo.phone, Demo.phone.confirmation(with: Demo.mac.publicKey)) : nil
             problem = demo.problem
             waiting = demo.requests.map(\.request)
             return
@@ -98,18 +101,32 @@ final class Broker {
             while Date.now < end {
                 if let box = try await mailbox.get(Sealed.self, .pairing, offer.id) {
                     let phone = try PairedPhone.open(box, offer: offer, macKey: identity)
-                    try KeychainStore.write(JSONEncoder().encode(phone), SavedItem.phone)
-                    self.phone = phone
-                    // The token was sealed to the previous phone, which must not keep its access.
-                    access = nil
-                    KeychainStore.delete(SavedItem.token)
                     try? await mailbox.delete(.pairing, offer.id)
-                    Log.write("paired")
+                    candidate = (phone, phone.confirmation(with: identity.publicKey))
                     return
                 }
                 try await Task.sleep(for: .seconds(2))
             }
             problem = "The pairing code expired."
+        } catch { problem = error.localizedDescription }
+    }
+
+    /// Uses the iPhone that answered, or forgets it if its screen shows another code.
+    func confirmPhone(_ matches: Bool) {
+        guard let candidate else { return }
+        self.candidate = nil
+        guard matches else {
+            problem = "That wasn't your iPhone, so it wasn't paired. Show a new code and scan it again."
+            Log.write("pairing refused")
+            return
+        }
+        do {
+            try KeychainStore.write(JSONEncoder().encode(candidate.phone), SavedItem.phone)
+            phone = candidate.phone
+            // The token was sealed to the previous phone, which must not keep its access.
+            access = nil
+            KeychainStore.delete(SavedItem.token)
+            Log.write("paired")
         } catch { problem = error.localizedDescription }
     }
 
@@ -176,7 +193,7 @@ final class Broker {
             let context = LAContext()
             try await context.evaluateAccessControl(
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
-                localizedReason: "let one command use \(request.summary)")
+                localizedReason: "use \(request.summary) for: \(request.shortCommand)")
             local[request.id]?.yield(
                 .touchID(
                     try EnclavePair(
@@ -209,9 +226,10 @@ final class Broker {
         guard let identity, let access else { throw SealwaxError.notConnected }
         guard phone != nil || access.opensWithTouchID else { throw SealwaxError.notPaired }
         try SecretUse.check(run.secrets)
+        try SecretUse.check(run.environment, besides: run.secrets)
         guard let name = run.command.first else { throw SealwaxError.protocolError }
         var command = run.command
-        command[0] = try Runner.resolve(name, path: run.environment["PATH"], directory: run.directory)
+        command[0] = try Runner.resolve(name, path: run.searchPath, directory: run.directory)
 
         // Keeps macOS from slowing the app down while it waits.
         let activity = ProcessInfo.processInfo.beginActivity(
@@ -219,9 +237,10 @@ final class Broker {
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
         let approvedCommand = command, directory = run.directory
-        let files = try await Task.detached { try FileFingerprint.of(approvedCommand, directory: directory) }.value
+        let locked = try await Task.detached { try LockedFiles(command: approvedCommand, directory: directory) }.value
         let outgoing = try OutgoingRequest(
-            item: access, secrets: run.secrets, command: command, directory: directory, files: files,
+            item: access, secrets: run.secrets, command: command, directory: directory,
+            environment: run.environment, files: locked.files,
             macName: Host.current().localizedName ?? "Mac", lifetime: Self.lifetime,
             replyKey: EnclavePair(p256: .background(), mlkem: .generate()))
         let request = outgoing.request
@@ -236,7 +255,7 @@ final class Broker {
             let token = try await token(for: outgoing, phone: phone, identity: identity, connection)
             try connection.send(RunEvent.status("approved"))
             try Task.checkCancellation()
-            let code = try await start(request, files: files, environment: run.environment, token: token, connection)
+            let code = try await start(request, locked: locked, token: token, connection)
             (entry.outcome, entry.exitCode) = (Task.isCancelled ? .stopped : .ran, code)
             return code
         } catch {
@@ -251,24 +270,20 @@ final class Broker {
     }
 
     private func start(
-        _ request: AccessRequest, files: [FileFingerprint], environment: [String: String], token: Data,
+        _ request: AccessRequest, locked: LockedFiles, token: Data,
         _ connection: Connection
     ) async throws -> Int32 {
         let child = ChildProcess()
         let work = Task.detached {
-            var environment = environment
-            let values = try await withThrowingTaskGroup(of: (String, Data).self) { group in
-                for secret in request.secrets {
-                    group.addTask { (secret.variable, try OnePassword.read(secret.reference, token: token)) }
-                }
-                return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+            var environment = Runner.baseEnvironment.merging(request.environment) { $1 }
+            let secrets = try SecretReader.read(request.secrets.map(\.reference), token: token)
+            for (secret, value) in zip(request.secrets, secrets) {
+                environment[secret.variable] = String(decoding: value, as: UTF8.self)
             }
-            for (variable, value) in values { environment[variable] = String(decoding: value, as: UTF8.self) }
-            let secrets = Array(values.values)
             let output = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.output($0)) }
             let errors = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.errorOutput($0)) }
             // As late as possible. A change between this check and the start would still go unnoticed.
-            for file in files { try file.check() }
+            try locked.check()
             let code = try Runner.run(
                 request.command, directory: request.directory, environment: environment, output: output.add,
                 errorOutput: errors.add, started: child.set)
@@ -406,7 +421,7 @@ final class Broker {
 
 /// What happened and whether the Mac was locked. Never a secret.
 enum Log {
-    static let url = URL.applicationSupportDirectory.appending(path: "Sealwax/events.log")
+    static let url = Identity.folder.appending(path: "events.log")
     static var locked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }

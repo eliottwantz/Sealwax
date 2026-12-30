@@ -23,7 +23,7 @@ struct HistoryEntry: Codable, Identifiable {
 final class History {
     /// Newest first.
     private(set) var entries: [HistoryEntry] = []
-    private static let url = URL.applicationSupportDirectory.appending(path: "Sealwax/history.jsonl")
+    private static let url = Identity.folder.appending(path: "history.jsonl")
     private static let limit = 1000
 
     init() {

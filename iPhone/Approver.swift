@@ -19,6 +19,8 @@ final class Approver {
     var problem: String?
     /// Why the last thing the user did failed. Stays until they close it.
     var failure: String?
+    /// The number to compare with the Mac's after pairing.
+    var pairingCode: String?
     private let mailbox = Mailbox()
     /// The Mac needs a few seconds to remove an answered request, which must not come back on screen meanwhile.
     private var answered: Set<UUID> = []
@@ -59,7 +61,9 @@ final class Approver {
             _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             try await self.mailbox.subscribe()
             try KeychainStore.write(offer.macKey, SavedItem.mac)
-            self.macKey = try DevicePublicKey(x963Representation: offer.macKey)
+            let macKey = try DevicePublicKey(x963Representation: offer.macKey)
+            self.macKey = macKey
+            self.pairingCode = phone.confirmation(with: macKey)
         }
     }
 
@@ -116,7 +120,7 @@ final class Approver {
             defer { context.invalidate() }
             try await context.evaluateAccessControl(
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
-                localizedReason: "Let one command use \(incoming.request.summary)")
+                localizedReason: "Use \(incoming.request.summary) for: \(incoming.request.shortCommand)")
             let key = try EnclavePair(
                 p256: EnclaveKey(dataRepresentation: saved, authenticationContext: context), mlkem: .saved())
             try await self.checkStillWaiting(incoming)

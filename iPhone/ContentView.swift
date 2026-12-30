@@ -21,6 +21,11 @@ struct ContentView: View {
         .overlay { AnswerStamp(answer: approver.lastAnswer) }
         .alert("That didn't work", isPresented: $approver.failure.isPresent, presenting: approver.failure) { _ in
         } message: { Text($0) }
+        .alert(
+            approver.pairingCode ?? "", isPresented: $approver.pairingCode.isPresent
+        ) { Button("Done") {} } message: {
+            Text("Your Mac must show the same number. If it doesn't, choose Different Number there.")
+        }
         .fullScreenCover(isPresented: $scanning) {
             ScannerScreen { text in
                 scanning = false

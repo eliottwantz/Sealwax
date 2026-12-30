@@ -9,7 +9,7 @@ public struct Mailbox: Sendable {
     static let recordType = "Message"
     /// Changes whenever the subscription does, because a saved one is never updated.
     static let subscriptionID = "requests-2"
-    let container = CKContainer(identifier: "iCloud.com.develiott.Sealwax")
+    let container = CKContainer(identifier: Identity.container)
     let zone = CKRecordZone.ID(zoneName: "Mail")
     var database: CKDatabase { container.privateCloudDatabase }
 

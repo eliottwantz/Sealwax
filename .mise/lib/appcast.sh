@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # Signs a DMG and writes the update list that installed copies read. Runs through `sealwax run`, which sets SPARKLE_KEY.
-# Usage: appcast.sh <generate_appcast> <folder with the DMG> <download URL prefix>
+# Usage: appcast.sh <generate_appcast> <DMG> <SHA-256 of the DMG> <release notes> <download URL prefix> <appcast to write>
 set -euo pipefail
 : "${SPARKLE_KEY:?Run this through sealwax}"
-printf %s "$SPARKLE_KEY" | "$1" --ed-key-file - --embed-release-notes --download-url-prefix "$3" "$2"
+tool="$1" dmg="$2" hash="$3" notes="$4" prefix="$5" appcast="$6"
+# A copy that only this script knows about, checked after copying. The original could be replaced at any time.
+folder="$(mktemp -d)"
+trap 'rm -rf "$folder"' EXIT
+copy="$folder/$(basename "$dmg")"
+cp "$dmg" "$copy"
+echo "$hash  $copy" | shasum -a 256 --check --quiet
+codesign --verify -R '=anchor apple generic and certificate leaf[subject.OU] = "TU3N92HFXF"' "$copy"
+printf '%s\n' "$notes" > "${copy%.dmg}.md"
+printf %s "$SPARKLE_KEY" | "$tool" --ed-key-file - --embed-release-notes --download-url-prefix "$prefix" "$folder"
+echo "$hash  $copy" | shasum -a 256 --check --quiet
+cp "$folder/appcast.xml" "$appcast"

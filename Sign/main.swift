@@ -14,7 +14,7 @@ func fail(_ text: String) -> Never {
 }
 
 /// Holds the key encrypted by the Secure Enclave. The file is useless on any other Mac.
-let keyFile = URL.applicationSupportDirectory.appending(path: "Sealwax/signing-key")
+let keyFile = Identity.folder.appending(path: "signing-key")
 
 func loadKey() throws -> SigningKey {
     guard let data = try? Data(contentsOf: keyFile) else { fail("There is no key yet. Run sealwax-sign --create-key.") }

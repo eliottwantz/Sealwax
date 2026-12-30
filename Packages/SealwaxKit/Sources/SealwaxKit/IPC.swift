@@ -6,11 +6,15 @@ public struct RunCommand: Codable, Sendable {
     public var secrets: [SecretUse]
     public var command: [String]
     public var directory: String
+    /// Only what `--env` asked for. The user sees all of it.
     public var environment: [String: String]
+    /// Where to look for the program. The request shows the path that was found.
+    public var searchPath: String?
 
     public init(
-        secrets: [SecretUse], command: [String], directory: String, environment: [String: String]
+        secrets: [SecretUse], command: [String], directory: String, environment: [String: String], searchPath: String?
     ) {
+        self.searchPath = searchPath
         self.secrets = secrets
         self.command = command
         self.directory = directory
@@ -41,7 +45,7 @@ public final class Connection: @unchecked Sendable {
     deinit { close(descriptor) }
 
     public static var socketURL: URL {
-        URL.applicationSupportDirectory.appending(path: "Sealwax/agent.sock")
+        Identity.folder.appending(path: "agent.sock")
     }
 
     private static func withAddress<T>(_ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T {

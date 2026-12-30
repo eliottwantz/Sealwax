@@ -49,6 +49,17 @@ public struct PairedPhone: Codable, Sendable {
         self.mlkemKey = mlkemKey.rawRepresentation
     }
 
+    /// Six digits that both screens show after pairing. They differ if another iPhone answered the Mac's code first.
+    public func confirmation(with macKey: DevicePublicKey) -> String {
+        var hasher = SHA256()
+        for part in [macKey.x963Representation, inboxKey, approvalKey, mlkemKey] {
+            hasher.update(data: SHA256.hash(data: part).withUnsafeBytes { Data($0) })
+        }
+        let number = hasher.finalize().prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
+        let digits = String(format: "%06llu", number)
+        return digits.prefix(3) + " " + digits.suffix(3)
+    }
+
     /// The code on the Mac's screen never travels over iCloud, so no quantum computer can recover it from there.
     public func sealed(for offer: PairingOffer) throws -> Sealed {
         var sender = try HPKE.Sender(

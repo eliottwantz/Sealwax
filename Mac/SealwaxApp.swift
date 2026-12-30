@@ -10,6 +10,7 @@ struct SealwaxApp: App {
 
     init() {
         if CommandLine.arguments.contains("--check-notifications") { Self.checkNotifications() }
+        if CommandLine.arguments.contains("--check-helper") { Self.checkHelper() }
         #if DEBUG
         if Demo.current == nil { Installation.quitIfAlreadyRunning() }
         #else
@@ -31,6 +32,15 @@ struct SealwaxApp: App {
             exit(0)
         }
         dispatchMain()
+    }
+
+    /// Sends the helper a made-up token. It must start, pass the signature check and refuse the token.
+    private static func checkHelper() -> Never {
+        do {
+            _ = try SecretReader.read(["op://Sealwax/Made up/password"], token: Data("ops_made-up".utf8))
+            print("unexpected answer")
+        } catch { print(error.localizedDescription) }
+        exit(0)
     }
 
     private static var isDemo: Bool {

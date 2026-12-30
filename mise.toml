@@ -4,6 +4,7 @@
 
 [tools]
 bun = "1"
+go = "1.27"
 
 [tasks.test]
 description = "Run the unit tests"
@@ -27,7 +28,7 @@ description = "Open the Mac app with made-up data, next to the real one. Ctrl-C 
 depends = ["build:mac"]
 usage = '''
 arg "<screen>" default="one" {
-  choices "unpaired" "pairing" "connect" "loading" "empty" "one" "several" "long" "problem"
+  choices "unpaired" "pairing" "confirm" "connect" "loading" "empty" "one" "several" "long" "problem"
 }
 '''
 run = 'build/macdebug/Build/Products/Debug/Sealwax.app/Contents/MacOS/Sealwax -demo "$usage_screen"'

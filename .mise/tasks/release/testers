@@ -131,6 +131,8 @@ if (!process.env.ASC_PRIVATE_KEY) {
       "--secret", `ASC_KEY_ID=${keyItem}/keyid`,
       "--secret", `ASC_ISSUER_ID=${keyItem}/issuer_id`,
       "--secret", `ASC_PRIVATE_KEY=${keyItem}/private_key`,
+      // For jj.
+      "--env", "PATH",
       "--", process.execPath, import.meta.path, String(tag.build), "--notes", notes,
       ...(groupName ? ["--group", groupName] : []), ...(dryRun ? ["--dry-run"] : []),
     ],

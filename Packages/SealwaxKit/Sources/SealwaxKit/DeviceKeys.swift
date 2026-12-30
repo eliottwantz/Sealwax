@@ -19,7 +19,7 @@ public enum SavedItem {
 public enum KeychainStore {
     private static func query(_ name: String) -> [CFString: Any] {
         [
-            kSecClass: kSecClassGenericPassword, kSecAttrService: "com.develiott.Sealwax", kSecAttrAccount: name,
+            kSecClass: kSecClassGenericPassword, kSecAttrService: Identity.id, kSecAttrAccount: name,
             kSecUseDataProtectionKeychain: true,
         ]
     }

@@ -11,12 +11,36 @@ public struct Masker: Sendable {
     public init(secrets: [Data]) {
         var forms = Set<Data>()
         for secret in secrets {
-            let base64 = secret.base64EncodedString()
-            let hex = secret.map { String(format: "%02x", $0) }.joined()
-            forms.formUnion([
-                secret, Data(base64.utf8), Data(base64.replacing("=", with: "").utf8), Data(hex.utf8),
-                Data(hex.uppercased().utf8),
-            ])
+            // Printing often adds or drops the line break at the end, and that changes the encoded forms.
+            let text = String(decoding: secret, as: UTF8.self)
+            let trimmed = Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+            for value in [secret, trimmed, trimmed + [10]] where !value.isEmpty {
+                let base64 = value.base64EncodedString()
+                let hex = value.map { String(format: "%02x", $0) }.joined()
+                let urlSafe = base64.replacing("+", with: "-").replacing("/", with: "_")
+                for form in [base64, urlSafe] { forms.formUnion([Data(form.utf8), Data(form.replacing("=", with: "").utf8)]) }
+                forms.formUnion([Data(hex.utf8), Data(hex.uppercased().utf8)])
+                for width in [64, 76] where base64.utf8.count > width {
+                    let characters = Array(base64.utf8)
+                    for start in stride(from: 0, to: characters.count, by: width) {
+                        let line = characters[start..<min(start + width, characters.count)]
+                        if line.count >= 8 { forms.insert(Data(line)) }
+                    }
+                }
+            }
+            forms.formUnion([secret, trimmed])
+            if String(data: secret, encoding: .utf8) != nil {
+                let trimmed = String(decoding: trimmed, as: UTF8.self)
+                let unreserved = CharacterSet(charactersIn: "-._~").union(.init(charactersIn: "a"..."z"))
+                    .union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0"..."9"))
+                if let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: unreserved) {
+                    forms.insert(Data(encoded.utf8))
+                }
+                if let quoted = try? JSONEncoder().encode(trimmed) {
+                    forms.insert(quoted.dropFirst().dropLast())
+                    forms.insert(Data(String(decoding: quoted.dropFirst().dropLast(), as: UTF8.self).replacing("\\/", with: "/").utf8))
+                }
+            }
             // A key file may be printed line by line. Short lines are too common to hide.
             let lines = secret.split(whereSeparator: { $0 == 10 || $0 == 13 })
             if lines.count > 1 { forms.formUnion(lines.filter { $0.count >= 8 }.map { Data($0) }) }

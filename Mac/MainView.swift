@@ -19,6 +19,20 @@ struct MainView: View {
                         .padding(14).background(.white, in: .rect(cornerRadius: 20))
                         .accessibilityLabel("Pairing code")
                 }
+            } else if let candidate = broker.candidate {
+                SetupPage(
+                    title: "Is this your iPhone?", text: "Your iPhone must show the same number.", problem: problem
+                ) {
+                    VStack(spacing: 18) {
+                        Text(candidate.code).font(.system(size: 44, weight: .semibold).monospacedDigit())
+                            .textSelection(.enabled)
+                        Text(Visible.text(candidate.phone.name)).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            Button("Different Number") { broker.confirmPhone(false) }.buttonStyle(QuietButtonStyle())
+                            Button("Same Number") { broker.confirmPhone(true) }.buttonStyle(MainButtonStyle())
+                        }
+                    }
+                }
             } else if broker.access != nil {
                 settings
             } else if broker.phone != nil {
