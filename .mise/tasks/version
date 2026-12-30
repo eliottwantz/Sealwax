@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+#MISE description="Show the version of both apps, or change it"
+#USAGE arg "[new]" help="major, minor, patch or a version such as 1.2.0"
+set -euo pipefail
+source .mise/lib/version.sh
+
+IFS=. read -r major minor patch <<<"$version"
+case "${usage_new:-}" in
+  "") echo "$version"; exit ;;
+  major) new="$((major + 1)).0.0" ;;
+  minor) new="$major.$((minor + 1)).0" ;;
+  patch) new="$major.$minor.$((patch + 1))" ;;
+  *) new="$usage_new" ;;
+esac
+if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "Expected major, minor, patch or a version such as 1.2.0, not '$new'." >&2
+  exit 1
+fi
+sed -i '' -E "s/(\"MARKETING_VERSION\": \")[^\"]+/\1$new/" "$project"
+echo "$version -> $new"

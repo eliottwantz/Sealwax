@@ -76,11 +76,22 @@ Reading one from 1Password without approval would need a token that works withou
 mise run test                # unit tests
 mise run demo:mac long       # look at a screen with made-up data
 mise run install             # put a release build on this Mac and the iPhone
-mise run bump 0.2.0          # new version and build number
-mise run testflight          # upload the iPhone app and write What to Test (commit first)
 mise run request             # try an approval with the dummy secret
 ```
 
 Both apps use iCloud's production environment. Update them together: a request made by one version may not open in
 another. TestFlight builds stop working after 90 days. `install:iphone` uses an Ad Hoc profile, which expires on the date
 in `embedded.mobileprovision`.
+
+## Releasing to TestFlight
+
+1. `mise run version minor` when the version changes (or `major`, `patch`, `1.2.0`), then commit.
+2. Push the commit, then run `mise run release:testflight`. It checks that the commit is on GitHub, runs the tests,
+   uploads the iPhone app, then tags the commit `v<version>+<build>` and pushes the tag. The build number is one more
+   than the highest tagged build.
+3. Run `mise run release:testers`. Claude (Sonnet) writes What to Test from the changes since the previous tag, then
+   Sealwax asks you to approve the App Store Connect key. `--group <name>` also gives the build to that group of testers,
+   `--notes "<text>"` replaces the text, and `--dry-run` changes nothing.
+
+The key needs the App Manager role. It's in the Sealwax vault as "App Store Connect Key", with the fields `keyid`,
+`issuer_id` and `private_key`, which holds the whole text of the `.p8` file.

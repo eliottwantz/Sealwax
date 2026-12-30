@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+#MISE description="Check that the current commit can be released"
+#MISE depends=["test"]
+set -euo pipefail
+
+if [[ "$(jj log -r @ --no-graph -T empty)" != true ]]; then
+  echo "Commit your changes first, so the build can be traced to a commit:" >&2
+  jj diff --stat >&2
+  exit 1
+fi
+if [[ -z "$(jj log -r '@- & ::remote_bookmarks(remote=exact:"origin")' --no-graph -T 'commit_id')" ]]; then
+  echo "Push the commit first: it isn't on any branch of origin yet." >&2
+  jj log -r '@-' --no-graph >&2
+  exit 1
+fi
+echo "Ready to release."

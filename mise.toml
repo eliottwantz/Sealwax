@@ -1,7 +1,9 @@
 # Run `mise tasks` for the list. Xcode signs everything with the account it is signed in to.
 
-[vars]
-project = "Sealwax.xcodeproj/project.xcproj"
+# The release tasks and `version` are scripts in .mise/tasks.
+
+[tools]
+bun = "1"
 
 [tasks.test]
 description = "Run the unit tests"
@@ -107,71 +109,6 @@ xcrun devicectl device install app --device "$phone" build/export/SealwaxPhone/S
 [tasks.install]
 description = "Install the release on this Mac and the iPhone"
 depends = ["install:mac", "install:iphone"]
-
-[tasks."testflight:notes"]
-description = "Write TestFlight's What to Test notes with Claude Code, from the changes since the last tag"
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-mkdir -p build
-last=$(git describe --tags --abbrev=0 2>/dev/null || true)
-{
-  echo "# README"; cat README.md
-  if [ -n "$last" ]; then
-    echo "# Commits since $last"; git log --format='- %s' "$last..HEAD"
-    echo "# Changes since $last"; git diff "$last..HEAD" -- iPhone Notifications Shared Mac '*.swift' | head -c 150000
-  else
-    echo "# This is the first release. All commits:"; git log --format='- %s'
-    echo "# The iPhone app"; cat iPhone/ContentView.swift Shared/RequestBrowser.swift
-  fi
-} > build/notes-input.txt
-# No tools and no settings: it only turns this text into notes.
-claude -p "$(cat Config/testflight-notes.md)" --model claude-sonnet-5-6 --effort medium --tools "" \
-  --setting-sources "" < build/notes-input.txt > build/what-to-test.txt
-[ -s build/what-to-test.txt ] || { echo "Claude Code returned no notes." >&2; exit 1; }
-cat build/what-to-test.txt
-'''
-
-[tasks."testflight:check"]
-description = "Stop if there are uncommitted changes, so that a build always matches a commit"
-hide = true
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-[ -z "$(jj diff --summary)" ] || { echo "Commit your changes first." >&2; exit 1; }
-'''
-
-[tasks.testflight]
-description = "Release the iPhone app to TestFlight, with notes from Claude Code. Run bump and commit first"
-depends = ["testflight:check", "test", "archive:iphone", "testflight:notes"]
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-xcodebuild -exportArchive -archivePath build/SealwaxPhone.xcarchive -exportPath build/export/testflight \
-  -exportOptionsPlist Config/Export-testflight.plist -allowProvisioningUpdates
-# Xcode can't send the notes along with the build.
-pbcopy < build/what-to-test.txt
-echo "Uploaded. The notes are on the clipboard: paste them under What to Test, once Apple has processed the build."
-'''
-
-[tasks.bump]
-description = "Raise the build number, and set the version if one is given"
-usage = 'arg "[version]" help="Such as 0.2.0"'
-run = '''
-#!/usr/bin/env bash
-set -euo pipefail
-file="{{ vars.project }}"
-if [ -n "${usage_version:-}" ] && ! [[ "$usage_version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-  echo "Not a version: $usage_version" >&2
-  exit 1
-fi
-build=$(sed -nE 's/.*"CURRENT_PROJECT_VERSION": "([0-9]+)".*/\1/p' "$file")
-sed -i '' -E "s/(\"CURRENT_PROJECT_VERSION\": \")[0-9]+/\1$((build + 1))/" "$file"
-if [ -n "${usage_version:-}" ]; then
-  sed -i '' -E "s/(\"MARKETING_VERSION\": \")[^\"]+/\1$usage_version/" "$file"
-fi
-grep -E '"(MARKETING|CURRENT_PROJECT)_VERSION"' "$file"
-'''
 
 [tasks.request]
 description = "Ask for the dummy secret, to try an approval. This notifies the iPhone"
