@@ -46,7 +46,7 @@ run = '''
 #!/usr/bin/env bash
 set -euo pipefail
 xcrun simctl install "$usage_udid" build/sim/Build/Products/Debug-iphonesimulator/Sealwax.app
-xcrun simctl launch --terminate-running-process "$usage_udid" com.develiott.Sealwax -demo "$usage_screen"
+xcrun simctl launch --terminate-running-process "$usage_udid" com.develiott.Sealwax.dev -demo "$usage_screen"
 '''
 
 [tasks."archive:mac"]

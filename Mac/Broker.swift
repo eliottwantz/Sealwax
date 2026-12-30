@@ -236,8 +236,11 @@ final class Broker {
             options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for approval")
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
-        let approvedCommand = command, directory = run.directory
-        let locked = try await Task.detached { try LockedFiles(command: approvedCommand, directory: directory) }.value
+        let approvedCommand = command, directory = run.directory, added = run.environment
+        let locked = try await Task.detached { 
+            try LockedFiles(
+                command: approvedCommand, directory: directory, environment: added, home: added["HOME"] ?? NSHomeDirectory())
+        }.value
         let outgoing = try OutgoingRequest(
             item: access, secrets: run.secrets, command: command, directory: directory,
             environment: run.environment, files: locked.files,

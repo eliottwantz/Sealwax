@@ -51,6 +51,9 @@ public struct SecretUse: Codable, Sendable, Hashable {
             guard isVariableName(secret.variable) else {
                 throw SealwaxError.badSecrets("Not a variable name: \(Visible.text(secret.variable))")
             }
+            guard !steersPrograms(secret.variable) else {
+                throw SealwaxError.badSecrets("\(secret.variable) has a meaning for other programs. Use another variable.")
+            }
         }
         guard Set(secrets.map(\.variable)).count == secrets.count else {
             throw SealwaxError.badSecrets("Each secret needs its own variable.")
@@ -68,6 +71,17 @@ public struct SecretUse: Codable, Sendable, Hashable {
                 throw SealwaxError.badSecrets("\(name) already holds a secret.")
             }
         }
+    }
+
+    /// Variables that shells and tools take as a path, an option or a command. A secret there could end up in a file name
+    /// or an error message.
+    private static func steersPrograms(_ name: String) -> Bool {
+        let name = name.uppercased()
+        return [
+            "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "PWD", "OLDPWD", "TERM", "IFS", "PS1", "PS2", "PS4", "ENV",
+            "PROMPT_COMMAND", "PAGER", "EDITOR", "VISUAL", "BROWSER", "CDPATH", "FPATH", "ZDOTDIR",
+        ].contains(name) || ["DYLD_", "LD_", "LC_", "XCRUN_", "BASH_"].contains(where: name.hasPrefix)
+            || ["_COMMAND", "_OPTIONS", "_PAGER", "_EDITOR", "_ASKPASS", "PYTHONPATH", "NODE_PATH"].contains(where: name.hasSuffix)
     }
 
     private static func isVariableName(_ name: String) -> Bool { name.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_]*/) != nil }
@@ -102,10 +116,12 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
             + command.map(Visible.argument)).joined(separator: " ")
     }
 
-    /// The start of the command on one line, for a prompt that has room for little more.
+    /// The start of the command on one line, for a prompt that has room for little more. Added variables are only
+    /// counted, because a long one would push the command out.
     public var shortCommand: String {
-        let line = Visible.text(displayCommand)
-        return line.count > 80 ? line.prefix(80) + "…" : line
+        let line = Visible.text(command.map(Visible.argument).joined(separator: " "))
+        let start = line.count > 80 ? line.prefix(80) + "…" : line
+        return environment.isEmpty ? start : "\(start) (added variables: \(environment.count))"
     }
 }
 

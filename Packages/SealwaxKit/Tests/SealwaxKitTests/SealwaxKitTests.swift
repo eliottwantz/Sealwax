@@ -174,7 +174,9 @@ final class Folder {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(text.utf8).write(to: file)
     }
-    func lock(_ command: String...) throws -> LockedFiles { try LockedFiles(command: command, directory: path) }
+    func lock(_ command: String..., environment: [String: String] = [:]) throws -> LockedFiles {
+        try LockedFiles(command: command, directory: path, environment: environment, home: path + "/home")
+    }
 }
 
 @Test func aChangedScriptIsNoticed() throws {
@@ -218,6 +220,52 @@ final class Folder {
     for name in ["a", "b", "c"] { try folder.write(name, name) }
     let locked = try folder.lock("/bin/sh", "--file=a", "@b", "--data=@c")
     #expect(locked.files.dropFirst().map { URL(filePath: $0.path).lastPathComponent } == ["a", "b", "c"])
+}
+
+@Test func filesNamedInOtherWaysAreLocked() throws {
+    let folder = try Folder()
+    for name in ["home/a", "b", "c", "d", "e", "f"] { try folder.write(name, name) }
+    let locked = try folder.lock(
+        "/bin/sh", "--config=~/a", "-Ib", "x.jar:c", "-c", "FOO=1 ./d --flag && echo", environment: ["CONFIG": "e", "LIST": "x:f"])
+    #expect(Set(locked.files.dropFirst().map { URL(filePath: $0.path).lastPathComponent }) == ["a", "b", "c", "d", "e", "f"])
+    try locked.check()
+    try folder.write("home/a", "evil")
+    #expect(throws: SealwaxError.self) { try locked.check() }
+}
+
+@Test func pipesAndDevicesAreRefused() throws {
+    let folder = try Folder()
+    #expect(mkfifo(folder.path + "/deploy.sh", 0o600) == 0)
+    #expect(throws: SealwaxError.self) { try folder.lock("/bin/bash", "deploy.sh") }
+    #expect(throws: SealwaxError.self) { try folder.lock("/bin/bash", "/dev/ptmx") }
+    try folder.lock("/bin/sh", "-c", "echo a > /dev/null 2>/dev/stderr", "/dev/fd/3").check()
+    let locked = try folder.lock("/bin/bash", "later.sh")
+    #expect(mkfifo(folder.path + "/later.sh", 0o600) == 0)
+    #expect(throws: SealwaxError.self) { try locked.check() }
+}
+
+@Test func aSecretCantSteerPrograms() throws {
+    func check(_ name: String) throws { try SecretUse.check([SecretUse(variable: name, reference: "op://Sealwax/One/key")]) }
+    for name in ["PATH", "HOME", "BASH_ENV", "GIT_SSH_COMMAND", "NODE_OPTIONS", "DYLD_INSERT_LIBRARIES", "xcrun_db"] {
+        #expect(throws: SealwaxError.self) { try check(name) }
+    }
+    for name in ["API_KEY", "GH_TOKEN", "NODE_AUTH_TOKEN", "SPARKLE_KEY", "AWS_SECRET_ACCESS_KEY", "DATABASE_URL"] { try check(name) }
+}
+
+@Test func aLongVariableCantHideTheCommandInThePrompt() throws {
+    let d = Devices()
+    let out = try OutgoingRequest(
+        item: VaultItem(name: "A", secret: Data([1]), approvalKey: d.approval.publicKey),
+        secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "x.sh"],
+        directory: "/", environment: ["A": String(repeating: "x", count: 200)], macName: "Mac", lifetime: 60, replyKey: .make())
+    #expect(out.request.shortCommand == "/bin/sh x.sh (added variables: 1)")
+}
+
+@Test func lookalikesAreSpelledOut() {
+    #expect(Visible.text("rele\u{430}se.sh") == "rele\\u{430}se.sh")
+    #expect(Visible.text("\u{FF21}bc \u{5D0}") == "\\u{ff21}bc \\u{5d0}")
+    #expect(Visible.text("a" + String(repeating: "\u{301}", count: 5)) == "a\u{301}\u{301}\u{301}\\u{301}\\u{301}")
+    #expect(Visible.text("/Документы/café/日本/Ελλάδα.txt") == "/Документы/café/日本/Ελλάδα.txt")
 }
 
 @Test func addedVariablesAreShownAndBound() throws {
@@ -273,6 +321,14 @@ final class Folder {
     #expect(masked(Data((secret + "\n").utf8).base64EncodedString(), secret) == "<secret>")
     #expect(masked(String(decoding: try JSONEncoder().encode([secret]), as: UTF8.self), secret) == "[\"<secret>\"]")
     let wrapped = Data(secret.utf8).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+    let form = percent.replacing("%20", with: "+")
+    #expect(masked(form, secret) == "<secret>")
+    #expect(masked(percent.replacing(/%[0-9A-F]{2}/) { $0.output.lowercased() }, secret) == "<secret>")
+    // Bytes that need `-` and `_` on every line.
+    let bytes = String(repeating: "~~~???>>>", count: 16)
+    let safe = Data(bytes.utf8).base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        .replacing("+", with: "-").replacing("/", with: "_")
+    #expect(masked(safe, bytes).split(separator: "\n").allSatisfy { $0 == "<secret>" })
     // The last line has only a few characters, too common to hide.
     #expect(masked(wrapped, secret).split(separator: "\n").dropLast() == ["<secret>", "<secret>"])
 }

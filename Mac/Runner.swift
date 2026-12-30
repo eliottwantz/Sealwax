@@ -5,12 +5,14 @@ import SealwaxKit
 enum Runner {
     /// What every command gets. The caller's own variables could change what an approved command does, so they are
     /// dropped, and `--env` adds some back where the user can see them. System folders come first in the path, because
-    /// other programs can write to the rest.
+    /// other programs can write to the rest. Xcode's tools in `/usr/bin`, such as `git`, start whatever a cache in the
+    /// user's temporary folder says, and any program can write that cache. `xcrun_nocache` makes them look for themselves.
     static var baseEnvironment: [String: String] {
         [
             "HOME": NSHomeDirectory(), "USER": NSUserName(), "LOGNAME": NSUserName(), "SHELL": "/bin/zsh",
             "TMPDIR": NSTemporaryDirectory(), "LANG": "en_US.UTF-8",
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            "xcrun_nocache": "1",
         ]
     }
 

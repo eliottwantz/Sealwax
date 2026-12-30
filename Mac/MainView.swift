@@ -26,7 +26,6 @@ struct MainView: View {
                     VStack(spacing: 18) {
                         Text(candidate.code).font(.system(size: 44, weight: .semibold).monospacedDigit())
                             .textSelection(.enabled)
-                        Text(Visible.text(candidate.phone.name)).foregroundStyle(.secondary)
                         HStack(spacing: 12) {
                             Button("Different Number") { broker.confirmPhone(false) }.buttonStyle(QuietButtonStyle())
                             Button("Same Number") { broker.confirmPhone(true) }.buttonStyle(MainButtonStyle())

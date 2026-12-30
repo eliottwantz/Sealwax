@@ -77,11 +77,15 @@ Reading one from 1Password without approval would need a token that works withou
 Sealwax protects secrets from an agent that you don't fully trust, but not from everything that runs as you.
 
 - An approved command has its secret. It can disguise it in its output or send it elsewhere, and another program running as
-  you may be able to read it from the command's environment.
-- The program, and files that its arguments name (also as `--option=file` or `@file`), must be unchanged when it starts.
-  Folders aren't covered, nor are files that those load in turn, such as `~/.zshenv` for a zsh script.
-- A script can still be changed while it runs, because shells read scripts as they go.
-- Tools outside macOS's own folders, such as Homebrew's, can be replaced by other programs.
+  you can read it from the command's environment while it runs. macOS prevents that only for its own programs.
+- The program, and files that its arguments or added variables name, are checked just before it starts. The request lists
+  them under "Locked files". Not covered: folders, files that those load in turn (such as `~/.zshenv` for a zsh script), and
+  names that a script puts together itself, such as with `cd` or `$VARIABLE`.
+- That check stops mistakes and simple tricks. A program that is quick enough can change a file between the check and the
+  moment the command opens it, or change a script while it runs, because shells read scripts as they go.
+- Tools outside macOS's own folders, such as Homebrew's, can be replaced by other programs. That includes Xcode's `git`,
+  `python3` and `make`, which the programs with those names in `/usr/bin` start.
+- `--env PATH` lets the caller choose which tools the command finds.
 - Another app can draw over the request on the Mac. The iPhone doesn't have that problem.
 - An approval opens the 1Password token inside the Mac app, not just the one secret.
 
@@ -94,7 +98,7 @@ Sealwax protects secrets from an agent that you don't fully trust, but not from 
 - `Shared`: the request layout, buttons and sample data that both apps use.
 - `skills/sealwax`: tells AI agents how to use the CLI. Link it into `~/.claude/skills` and `~/.agents/skills`.
 - The Mac app keeps its history and a log in `~/Library/Application Support/Sealwax`. Neither ever holds a secret, but
-  both hold the commands.
+  both hold the commands, and the history holds variables added with `--env`. Never pass a secret that way.
 
 ## Development
 

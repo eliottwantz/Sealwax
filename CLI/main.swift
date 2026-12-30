@@ -9,7 +9,8 @@ let usage = """
     No sealwax command shows a secret.
 
     The command gets a small fixed environment, not yours. --env adds a variable: a value you give, or your current one.
-    The approval shows every added variable. For tools outside the usual folders, add --env PATH.
+    The approval shows every added variable. For a tool outside the usual folders,
+    give its full path, or add --env PATH.
 
     A request waits up to an hour. The exit code is the command's own, or 1 if it didn't run.
 
