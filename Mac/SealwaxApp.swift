@@ -8,6 +8,7 @@ struct SealwaxApp: App {
     private let panel: RequestPanel
 
     init() {
+        Installation.quitIfAlreadyRunning()
         let broker = Broker()
         _broker = State(initialValue: broker)
         panel = RequestPanel(broker: broker)
@@ -16,6 +17,9 @@ struct SealwaxApp: App {
     var body: some Scene {
         Window("Sealwax", id: "main") { MainView(broker: broker) }
             .windowResizability(.contentSize)
+            // At login, show the window only if something is left to set up.
+            .defaultLaunchBehavior(broker.access == nil ? .presented : .suppressed)
+            .restorationBehavior(.disabled)
         MenuBarExtra("Sealwax", systemImage: broker.waiting.isEmpty ? "seal" : "seal.fill") {
             MenuContent(broker: broker)
         }
@@ -39,6 +43,7 @@ struct MenuContent: View {
 struct MainView: View {
     let broker: Broker
     @State private var token = ""
+    @State private var installation = Installation()
 
     var body: some View {
         VStack(spacing: 16) {
@@ -68,7 +73,18 @@ struct MainView: View {
                 Text("No iPhone is paired").font(.title2.bold())
                 Button("Pair iPhone") { Task { await broker.pair() } }.buttonStyle(.borderedProminent)
             }
-            if let problem = broker.problem {
+            if broker.phone != nil {
+                Divider()
+                Toggle(
+                    "Start at login",
+                    isOn: Binding { installation.startsAtLogin } set: { installation.setStartsAtLogin($0) })
+                if installation.hasCommand {
+                    Text("The sealwax command is installed.").foregroundStyle(.secondary)
+                } else {
+                    Button("Install the sealwax Command") { installation.installCommand() }
+                }
+            }
+            if let problem = broker.problem ?? installation.problem {
                 Text(problem).foregroundStyle(.red).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }

@@ -229,9 +229,15 @@ final class Broker {
         let secret: Data
         let device: String
         switch decision {
-        case .phone(let answer): (secret, device) = (try outgoing.secret(from: answer, phone: phone), phone.name)
+        case .phone(let answer):
+            do { (secret, device) = (try outgoing.secret(from: answer, phone: phone), phone.name) } catch {
+                Log.write("not approved \(id) by \(phone.name)")
+                throw error
+            }
         case .touchID(let key): (secret, device) = (try outgoing.secret(approvedWith: key), "Touch ID")
-        case .denied: throw SealwaxError.denied
+        case .denied:
+            Log.write("not approved \(id) on this Mac")
+            throw SealwaxError.denied
         }
         Log.write("approved \(id) with \(device), locked=\(Log.locked), after \(Int(-request.createdAt.timeIntervalSinceNow))s")
         return secret

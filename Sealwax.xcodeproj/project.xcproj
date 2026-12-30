@@ -23,7 +23,7 @@
       "children": [
         { "path": "<PRODUCTS>/Sealwax.app", "id": "55B4826430E570AF006792D4", "type": "wrapper.application", "index": false },
         { "path": "<PRODUCTS>/Sealwax.app", "id": "55B5CFA830E570B00057CA01", "type": "wrapper.application", "index": false },
-        { "path": "<PRODUCTS>/sealwax", "id": "55B61BC830E570B0006B405B", "type": "compiled.mach-o.executable", "index": false },
+        { "path": "<PRODUCTS>/sealwax", "id": "55B61BC830E570B0006B405B", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
       ],
     },
     { "kind": "folder", "path": "Mac", "target-membership": [ "Sealwax" ] },
@@ -36,10 +36,19 @@
       "id": "55B4826330E570AF006792D4",
       "product": "id:55B4826430E570AF006792D4",
       "product-type": "application",
+      "dependencies": [
+        "sealwax-cli",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",
         "resources",
+        {
+          "kind": "copy",
+          "name": "Embed sealwax",
+          "bundle-base-path": "root",
+          "relative-path": "Contents/Helpers",
+        },
       ],
       "package-product-members": [
         {
@@ -142,6 +151,7 @@
     "CLANG_WARN_UNREACHABLE_CODE": "YES",
     "CLANG_WARN__DUPLICATE_METHOD_MATCH": "YES",
     "CODE_SIGN_STYLE": "Automatic",
+    "COPY_PHASE_STRIP": "NO",
     "CURRENT_PROJECT_VERSION": "1",
     "DEAD_CODE_STRIPPING": "YES",
     "DEBUG_INFORMATION_FORMAT[config=Debug]": "dwarf",
