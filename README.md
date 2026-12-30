@@ -111,3 +111,7 @@ in `embedded.mobileprovision`.
 
 The key needs the App Manager role. It's in the Sealwax vault as "App Store Connect Key", with the fields `keyid`,
 `issuer_id` and `private_key`, which holds the whole text of the `.p8` file.
+
+## License
+
+[MIT](LICENSE)
