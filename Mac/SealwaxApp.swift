@@ -4,7 +4,14 @@ import SwiftUI
 
 @main
 struct SealwaxApp: App {
-    @State private var broker = Broker()
+    @State private var broker: Broker
+    private let panel: RequestPanel
+
+    init() {
+        let broker = Broker()
+        _broker = State(initialValue: broker)
+        panel = RequestPanel(broker: broker)
+    }
 
     var body: some Scene {
         Window("Sealwax", id: "main") { MainView(broker: broker) }
@@ -43,8 +50,12 @@ struct MainView: View {
                 Text("Paired with \(phone.name)").font(.title2.bold())
                 if broker.access != nil {
                     Label("1Password is connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                } else {
-                    Text("Paste the token of a 1Password service account that can only read the Sealwax vault. Sealwax locks it with your iPhone's key and can't show it again.")
+                }
+                if broker.access?.opensWithTouchID != true {
+                    if broker.access != nil {
+                        Text("To approve with Touch ID too, connect 1Password again.")
+                    }
+                    Text("Paste the token of a 1Password service account that can only read the Sealwax vault. Sealwax locks it with your iPhone's Face ID and this Mac's Touch ID, and can't show it again.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     SecureField("Service account token", text: $token)
                     Button("Connect 1Password") {

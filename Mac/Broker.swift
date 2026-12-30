@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import SealwaxKit
 
 /// Holds the Mac's keys, asks the phone, and runs approved commands.
@@ -10,11 +11,16 @@ final class Broker {
     private(set) var access: VaultItem?
     private(set) var offer: PairingOffer?
     private(set) var problem: String?
-    private(set) var waiting: [AccessRequest] = []
+    private(set) var waiting: [AccessRequest] = [] {
+        didSet { if waiting.isEmpty != oldValue.isEmpty { onWaitingChange(!waiting.isEmpty) } }
+    }
 
     private let mailbox = Mailbox()
     private var identity: EnclaveKey?
     private var pairing = false
+    private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
+    /// Called when the first request arrives and when the last one ends.
+    var onWaitingChange: (Bool) -> Void = { _ in }
     static let lifetime: TimeInterval = 3600
 
     init() {
@@ -77,7 +83,7 @@ final class Broker {
         } catch { problem = error.localizedDescription }
     }
 
-    /// Seals the 1Password token to the phone. From then on the Mac can't read it without an approval.
+    /// Seals the 1Password token to the phone and to Touch ID. From then on the Mac can't read it without an approval.
     func connect(token: String) {
         do {
             guard let phone else { throw SealwaxError.notPaired }
@@ -88,13 +94,47 @@ final class Broker {
             }
             let item = try VaultItem(
                 name: "1Password", secret: Data(token.utf8),
-                approvalKey: DevicePublicKey(x963Representation: phone.approvalKey))
+                approvalKey: DevicePublicKey(x963Representation: phone.approvalKey),
+                macApprovalKey: makeTouchIDKey())
             try KeychainStore.write(JSONEncoder().encode(item), "1password")
             access = item
             problem = nil
             Log.write("1Password connected")
         } catch { problem = error.localizedDescription }
     }
+
+    /// Returns nil on a Mac without Touch ID, where only the phone approves.
+    private func makeTouchIDKey() throws -> DevicePublicKey? {
+        guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
+        let key = try EnclaveKey.biometric()
+        try KeychainStore.write(key.dataRepresentation, "mac-approval")
+        return key.publicKey
+    }
+
+    // MARK: Approval on this Mac
+
+    private enum Decision: Sendable {
+        case phone(Answer)
+        case touchID(EnclaveKey)
+        case denied
+    }
+
+    func approve(_ request: AccessRequest) async {
+        do {
+            guard let saved = try KeychainStore.read("mac-approval") else { throw SealwaxError.noTouchID }
+            // One Touch ID check covers this approval only.
+            let context = LAContext()
+            try await context.evaluateAccessControl(
+                EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
+                localizedReason: "let one command use \(request.reference)")
+            local[request.id]?.yield(
+                .touchID(try EnclaveKey(dataRepresentation: saved, authenticationContext: context)))
+            problem = nil
+        } catch let error as LAError where [.userCancel, .systemCancel, .appCancel].contains(error.code) {
+        } catch { problem = error.localizedDescription }
+    }
+
+    func deny(_ request: AccessRequest) { local[request.id]?.yield(.denied) }
 
     // MARK: Requests
 
@@ -124,38 +164,27 @@ final class Broker {
             options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for approval")
         defer { ProcessInfo.processInfo.endActivity(activity) }
 
+        let approvedCommand = command, directory = run.directory
+        let files = try await Task.detached { try FileFingerprint.of(approvedCommand, directory: directory) }.value
         let outgoing = try OutgoingRequest(
             item: access, reference: run.reference, variable: run.variable, command: command,
-            directory: run.directory, macName: Host.current().localizedName ?? "Mac", lifetime: Self.lifetime,
-            replyKey: EnclaveKey.background())
+            directory: directory, files: files, macName: Host.current().localizedName ?? "Mac",
+            lifetime: Self.lifetime, replyKey: EnclaveKey.background())
         let id = outgoing.request.id
-        waiting.append(outgoing.request)
-        defer {
-            waiting.removeAll { $0.id == id }
-            Task { [mailbox] in
-                try? await mailbox.delete(.request, id)
-                try? await mailbox.delete(.answer, id)
-            }
-        }
-        try await mailbox.put(outgoing.sealed(from: identity, to: phone), .request, id)
-        Log.write("asked \(id) locked=\(Log.locked)")
-        try connection.send(RunEvent.status("waiting for approval on \(phone.name)"))
-
-        let answer = try await answer(to: outgoing.request)
-        let token = try outgoing.secret(from: answer, phone: phone)
-        Log.write("approved \(id) locked=\(Log.locked) after \(Int(-outgoing.request.createdAt.timeIntervalSinceNow))s")
+        let token = try await token(for: outgoing, phone: phone, identity: identity, connection)
         try connection.send(RunEvent.status("approved"))
         try Task.checkCancellation()
 
         var environment = run.environment
-        let variable = run.variable, reference = run.reference, directory = run.directory
-        let approvedCommand = command
+        let variable = run.variable, reference = run.reference
         let child = ChildProcess()
         let work = Task.detached {
             let secret = try OnePassword.read(reference, token: token)
             environment[variable] = String(decoding: secret, as: UTF8.self)
             let output = MaskedStream(secret: secret) { try? connection.send(RunEvent.output($0)) }
             let errors = MaskedStream(secret: secret) { try? connection.send(RunEvent.errorOutput($0)) }
+            // As late as possible. A change between this check and the start would still go unnoticed.
+            for file in files { try file.check() }
             let code = try Runner.run(
                 approvedCommand, directory: directory, environment: environment, output: output.add,
                 errorOutput: errors.add, started: child.set)
@@ -166,6 +195,60 @@ final class Broker {
         }
         // Stopping the CLI stops the command too.
         return try await withTaskCancellationHandler { try await work.value } onCancel: { child.stop() }
+    }
+
+    /// Asks both devices. The first answer wins, and the request disappears from both.
+    private func token(
+        for outgoing: OutgoingRequest<EnclaveKey>, phone: PairedPhone, identity: EnclaveKey, _ connection: Connection
+    ) async throws -> Data {
+        let request = outgoing.request, id = request.id
+        let (decisions, continuation) = AsyncStream.makeStream(of: Decision.self)
+        local[id] = continuation
+        waiting.append(request)
+        defer {
+            local[id] = nil
+            waiting.removeAll { $0.id == id }
+            Task { [mailbox] in
+                try? await mailbox.delete(.request, id)
+                try? await mailbox.delete(.answer, id)
+            }
+        }
+        Log.write("asked \(id) locked=\(Log.locked)")
+        try connection.send(RunEvent.status("waiting for approval on \(phone.name) or this Mac"))
+        let box = try outgoing.sealed(from: identity, to: phone)
+        let decision = try await withThrowingTaskGroup(of: Decision?.self) { group in
+            group.addTask {
+                try await self.deliver(box, request)
+                return .phone(try await self.answer(to: request))
+            }
+            group.addTask { for await decision in decisions { return decision }; return nil }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let first else { throw CancellationError() }
+            return first
+        }
+        let secret: Data
+        let device: String
+        switch decision {
+        case .phone(let answer): (secret, device) = (try outgoing.secret(from: answer, phone: phone), phone.name)
+        case .touchID(let key): (secret, device) = (try outgoing.secret(approvedWith: key), "Touch ID")
+        case .denied: throw SealwaxError.denied
+        }
+        Log.write("approved \(id) with \(device), locked=\(Log.locked), after \(Int(-request.createdAt.timeIntervalSinceNow))s")
+        return secret
+    }
+
+    /// Without internet, Touch ID on this Mac still works.
+    private func deliver(_ box: Sealed, _ request: AccessRequest) async throws {
+        while Date.now < request.expiresAt {
+            do { return try await mailbox.put(box, .request, request.id) } catch {
+                try Task.checkCancellation()
+                // The first try may have arrived even though its reply was lost.
+                if (try? await mailbox.get(Sealed.self, .request, request.id)) == box { return }
+                Log.write("not delivered yet: \(error.localizedDescription)")
+                try await Task.sleep(for: .seconds(5))
+            }
+        }
+        throw SealwaxError.expired
     }
 
     /// Asks iCloud for the answer until it arrives. Network trouble only delays it.

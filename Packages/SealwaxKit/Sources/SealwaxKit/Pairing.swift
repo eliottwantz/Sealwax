@@ -62,7 +62,7 @@ public struct PairedPhone: Codable, Sendable {
 }
 
 public enum SealwaxError: LocalizedError, Equatable {
-    case notAPairingCode, notPaired, notConnected, badReference(String), expired, denied, commandNotFound(String), secretUnavailable(String), protocolError
+    case notAPairingCode, notPaired, notConnected, badReference(String), expired, denied, noTouchID, alreadyHandled, fileChanged(String), commandNotFound(String), secretUnavailable(String), protocolError
 
     public var errorDescription: String? {
         switch self {
@@ -71,6 +71,9 @@ public enum SealwaxError: LocalizedError, Equatable {
         case .notConnected: "1Password isn't connected yet."
         case .badReference(let text): "Not a secret in the Sealwax vault: \(text)"
         case .expired: "The request expired."
+        case .noTouchID: "Connect 1Password again to approve with Touch ID."
+        case .alreadyHandled: "This request was already answered or stopped."
+        case .fileChanged(let path): "Not run: \(path) changed after the request."
         case .denied: "The request was denied."
         case .commandNotFound(let name): "Command not found: \(name)"
         case .secretUnavailable(let reason): "1Password didn't return the secret: \(reason)"

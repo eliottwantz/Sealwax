@@ -109,3 +109,35 @@ struct Devices {
         replyKey: SoftKey())
     #expect(out.request.displayCommand == #"/bin/sh -c 'a\u{a}b\u{202e}c'"#)
 }
+
+@Test func touchIDUnlocksTheSecretWithoutThePhone() throws {
+    let d = Devices(), touch = SoftKey()
+    let secret = Data("made-up value".utf8)
+    func ask(_ mac: DevicePublicKey?) throws -> OutgoingRequest<SoftKey> {
+        try OutgoingRequest(
+            item: VaultItem(name: "A", secret: secret, approvalKey: d.approval.publicKey, macApprovalKey: mac),
+            reference: "op://Sealwax/Test/password", variable: "TEST", command: ["/bin/echo"], directory: "/",
+            macName: "Mac", lifetime: 60, replyKey: SoftKey())
+    }
+    let out = try ask(touch.publicKey)
+    #expect(try out.secret(approvedWith: touch) == secret)
+    #expect(throws: (any Error).self) { try out.secret(approvedWith: SoftKey()) }
+    #expect(throws: SealwaxError.expired) { try out.secret(approvedWith: touch, now: .now + 61) }
+    #expect(throws: SealwaxError.noTouchID) { try ask(nil).secret(approvedWith: touch) }
+}
+
+@Test func aChangedScriptIsNoticed() throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let script = folder.appending(path: "release.sh")
+    try Data("echo good".utf8).write(to: script)
+    let files = try FileFingerprint.of(
+        ["/bin/sh", "release.sh", "--flag", "missing.txt", "."], directory: folder.path(percentEncoded: false))
+    #expect(files.map { URL(filePath: $0.path).lastPathComponent } == ["sh", "release.sh"])
+    for file in files { try file.check() }
+    try Data("echo evil".utf8).write(to: script)
+    #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
+    try FileManager.default.removeItem(at: script)
+    #expect(throws: SealwaxError.fileChanged(files[1].path)) { try files[1].check() }
+}

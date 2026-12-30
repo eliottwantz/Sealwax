@@ -57,12 +57,19 @@ struct RequestCard: View {
             Text(request.displayCommand).font(.callout.monospaced()).textSelection(.enabled)
             Text("In \(request.directory), as $\(request.variable), on \(request.macName)")
                 .font(.footnote).foregroundStyle(.secondary)
+            if !request.files.isEmpty {
+                Text("Runs only if unchanged: \(request.files.map(\.path).joined(separator: ", "))")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             Text("Asked \(request.createdAt, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
             HStack {
                 Button("Deny", role: .destructive) { Task { await approver.deny(incoming) } }
                     .buttonStyle(.bordered)
                 Spacer()
-                Button("Approve", systemImage: "faceid") { Task { await approver.approve(incoming) } }
+                Button { Task { await approver.approve(incoming) } } label: {
+                    // Not a Label: inside a list its icon takes the tint color and vanishes on the button.
+                    HStack { Image(systemName: "faceid"); Text("Approve") }
+                }
                     .buttonStyle(.borderedProminent)
             }
         }

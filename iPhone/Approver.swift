@@ -57,6 +57,7 @@ final class Approver {
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
                 localizedReason: "Let one command use \(incoming.request.reference)")
             let key = try EnclaveKey(dataRepresentation: saved, authenticationContext: context)
+            try await self.checkStillWaiting(incoming)
             try await self.mailbox.put(incoming.approve(with: key), .answer, incoming.id)
             self.requests.removeAll { $0.id == incoming.id }
         }
@@ -65,8 +66,17 @@ final class Approver {
     func deny(_ incoming: IncomingRequest) async {
         await work {
             let inbox = try EnclaveKey.background(named: "inbox")
+            try await self.checkStillWaiting(incoming)
             try await self.mailbox.put(incoming.deny(with: inbox), .answer, incoming.id)
             self.requests.removeAll { $0.id == incoming.id }
+        }
+    }
+
+    /// The Mac removes a request as soon as either device has answered it.
+    private func checkStillWaiting(_ incoming: IncomingRequest) async throws {
+        guard try await mailbox.get(Sealed.self, .request, incoming.id) != nil else {
+            requests.removeAll { $0.id == incoming.id }
+            throw SealwaxError.alreadyHandled
         }
     }
 

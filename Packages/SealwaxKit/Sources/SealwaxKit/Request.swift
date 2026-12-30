@@ -1,18 +1,23 @@
 import CryptoKit
 import Foundation
 
-/// A secret at rest. Its key is sealed to the phone's approval key, so the Mac can't open it alone.
+/// A secret at rest. Its key is sealed to each device's approval key, which works only after Face ID or Touch ID.
 public struct VaultItem: Codable, Sendable {
     public var name: String
     var value: Data
+    /// Opened by the phone.
     var wrappedKey: Sealed
+    /// Opened by this Mac's Touch ID. Missing when the Mac had no Touch ID, or the item is from an older version.
+    var macWrappedKey: Sealed?
+    public var opensWithTouchID: Bool { macWrappedKey != nil }
 
-    public init(name: String, secret: Data, approvalKey: DevicePublicKey) throws {
+    public init(name: String, secret: Data, approvalKey: DevicePublicKey, macApprovalKey: DevicePublicKey? = nil) throws {
         let key = SymmetricKey(size: .bits256)
         self.name = name
         value = try AES.GCM.seal(secret, using: key, authenticating: Data(name.utf8)).combined!
-        wrappedKey = try Sealing.seal(
-            key.withUnsafeBytes { Data($0) }, to: approvalKey, for: .item, context: Data(name.utf8))
+        let raw = key.withUnsafeBytes { Data($0) }, context = Data(name.utf8)
+        wrappedKey = try Sealing.seal(raw, to: approvalKey, for: .item, context: context)
+        macWrappedKey = try macApprovalKey.map { try Sealing.seal(raw, to: $0, for: .item, context: context) }
     }
 
     func open(with key: Data) throws -> Data {
@@ -32,6 +37,8 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var variable: String
     public var command: [String]
     public var directory: String
+    /// The program and the files named in its arguments. They must be unchanged when the command starts.
+    public var files: [FileFingerprint]
     /// The name of the vault item that `wrappedKey` opens.
     var itemName: String
     var wrappedKey: Sealed
@@ -67,12 +74,12 @@ where ReplyKey.PublicKey == DevicePublicKey {
     let replyKey: ReplyKey
 
     public init(
-        item: VaultItem, reference: String, variable: String, command: [String], directory: String, macName: String, lifetime: TimeInterval,
+        item: VaultItem, reference: String, variable: String, command: [String], directory: String, files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
         replyKey: ReplyKey, now: Date = .now
     ) throws {
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, reference: reference,
-            variable: variable, command: command, directory: directory, itemName: item.name, wrappedKey: item.wrappedKey,
+            variable: variable, command: command, directory: directory, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
             replyKey: replyKey.publicKey.x963Representation)
         self.item = item
         self.replyKey = replyKey
@@ -84,6 +91,15 @@ where ReplyKey.PublicKey == DevicePublicKey {
         try Sealing.seal(
             bytes, to: DevicePublicKey(x963Representation: phone.inboxKey), from: macKey, for: .request,
             context: Data(request.id.uuidString.utf8))
+    }
+
+    /// Returns the secret after an approval on this Mac. `approvalKey` must already be unlocked with Touch ID.
+    public func secret<K: HPKEDiffieHellmanPrivateKey>(approvedWith approvalKey: K, now: Date = .now) throws -> Data
+    where K.PublicKey == DevicePublicKey {
+        guard now < request.expiresAt else { throw SealwaxError.expired }
+        guard let wrapped = item.macWrappedKey else { throw SealwaxError.noTouchID }
+        return try item.open(
+            with: Sealing.open(wrapped, with: approvalKey, for: .item, context: Data(item.name.utf8)))
     }
 
     /// Returns the secret if the phone approved. Throws `denied` if it said no, or another error if the answer is forged.

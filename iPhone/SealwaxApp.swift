@@ -9,8 +9,12 @@ struct SealwaxApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(approver: delegate.approver)
-                .onChange(of: phase, initial: true) {
-                    if phase == .active { Task { await delegate.approver.refresh() } }
+                .task(id: phase) {
+                    // Requests also disappear when the Mac answers them, and no notification says so.
+                    while phase == .active, !Task.isCancelled {
+                        await delegate.approver.refresh()
+                        try? await Task.sleep(for: .seconds(5))
+                    }
                 }
         }
     }
