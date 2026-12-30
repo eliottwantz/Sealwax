@@ -32,13 +32,24 @@ public struct PairedPhone: Codable, Sendable {
     public var inboxKey: Data
     /// Unlocks secrets. The phone's Secure Enclave uses it only after Face ID.
     public var approvalKey: Data
+    /// The ML-KEM half of both keys.
+    public var mlkemKey: Data
 
-    public init(name: String, inboxKey: DevicePublicKey, approvalKey: DevicePublicKey) {
+    /// Where requests go.
+    public var inbox: HybridPublicKey { get throws { try HybridPublicKey(p256: inboxKey, mlkem: mlkemKey) } }
+    /// What secrets are sealed to.
+    public var approval: HybridPublicKey { get throws { try HybridPublicKey(p256: approvalKey, mlkem: mlkemKey) } }
+
+    public init(
+        name: String, inboxKey: DevicePublicKey, approvalKey: DevicePublicKey, mlkemKey: MLKEM768.PublicKey
+    ) {
         self.name = name
         self.inboxKey = inboxKey.x963Representation
         self.approvalKey = approvalKey.x963Representation
+        self.mlkemKey = mlkemKey.rawRepresentation
     }
 
+    /// The code on the Mac's screen never travels over iCloud, so no quantum computer can recover it from there.
     public func sealed(for offer: PairingOffer) throws -> Sealed {
         var sender = try HPKE.Sender(
             recipientKey: DevicePublicKey(x963Representation: offer.macKey), ciphersuite: Sealing.suite,
@@ -55,8 +66,7 @@ public struct PairedPhone: Codable, Sendable {
             info: Sealing.info(.pairing, Data(offer.id.uuidString.utf8)), encapsulatedKey: box.encapsulatedKey,
             presharedKey: SymmetricKey(data: offer.code), presharedKeyIdentifier: Data(offer.id.uuidString.utf8))
         let phone = try JSONDecoder().decode(Self.self, from: recipient.open(box.ciphertext))
-        _ = try DevicePublicKey(x963Representation: phone.inboxKey)
-        _ = try DevicePublicKey(x963Representation: phone.approvalKey)
+        _ = try (phone.inbox, phone.approval)
         return phone
     }
 }

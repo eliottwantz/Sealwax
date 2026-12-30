@@ -23,12 +23,12 @@ final class NotificationService: UNNotificationServiceExtension {
     override func serviceExtensionTimeWillExpire() { delivery?.finish(.failure(Problem("iCloud took too long"))) }
 
     private static func open(_ id: UUID) async throws -> AccessRequest {
-        guard let mac = try KeychainStore.read("mac"), let inbox = try KeychainStore.read("inbox")
+        guard let mac = try KeychainStore.read(SavedItem.mac), let inbox = try KeychainStore.read(SavedItem.inbox)
         else { throw Problem("the keys weren't found") }
         guard let box = try await Mailbox().get(Sealed.self, .request, id)
         else { throw Problem("already answered") }
         return try IncomingRequest(
-            box, id: id, inboxKey: EnclaveKey(dataRepresentation: inbox),
+            box, id: id, inboxKey: EnclavePair(p256: EnclaveKey(dataRepresentation: inbox), mlkem: .saved()),
             macKey: DevicePublicKey(x963Representation: mac)
         ).request
     }

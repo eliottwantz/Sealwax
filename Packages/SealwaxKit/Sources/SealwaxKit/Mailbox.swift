@@ -95,7 +95,7 @@ public struct Mailbox: Sendable {
     /// Does everything the devices do in iCloud once, with an empty box, and cleans up.
     public func selfCheck(_ log: (String) -> Void) async throws {
         let id = UUID()
-        try await put(Sealed(encapsulatedKey: Data(), ciphertext: Data()), .request, id)
+        try await put(Sealed(encapsulatedKey: Data(), mlkemCiphertext: nil, ciphertext: Data()), .request, id)
         log("saved a message")
         try await subscribeToRequests()
         log("subscribed")

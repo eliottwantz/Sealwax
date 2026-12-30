@@ -4,16 +4,31 @@ import Testing
 @testable import SealwaxKit
 
 typealias SoftKey = P256.KeyAgreement.PrivateKey
+typealias SoftPair = HybridKey<SoftKey, MLKEM768.PrivateKey>
+
+extension HybridKey where P == SoftKey, M == MLKEM768.PrivateKey {
+    static func make() -> SoftPair { SoftPair(p256: SoftKey(), mlkem: try! MLKEM768.PrivateKey()) }
+}
 
 struct Devices {
-    let mac = SoftKey(), inbox = SoftKey(), approval = SoftKey()
-    var phone: PairedPhone { PairedPhone(name: "Test", inboxKey: inbox.publicKey, approvalKey: approval.publicKey) }
+    let mac = SoftKey(), inbox: SoftPair, approval: SoftPair
+    var phone: PairedPhone {
+        PairedPhone(
+            name: "Test", inboxKey: inbox.p256.publicKey, approvalKey: approval.p256.publicKey,
+            mlkemKey: inbox.mlkem.publicKey)
+    }
 
-    func ask(_ name: String = "DUMMY", now: Date = .now) throws -> (OutgoingRequest<SoftKey>, IncomingRequest) {
+    init() {
+        let mlkem = try! MLKEM768.PrivateKey()
+        inbox = SoftPair(p256: SoftKey(), mlkem: mlkem)
+        approval = SoftPair(p256: SoftKey(), mlkem: mlkem)
+    }
+
+    func ask(_ name: String = "DUMMY", now: Date = .now) throws -> (OutgoingRequest<SoftKey, MLKEM768.PrivateKey>, IncomingRequest) {
         let item = try VaultItem(name: name, secret: Data("made-up value".utf8), approvalKey: approval.publicKey)
         let out = try OutgoingRequest(
             item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo", "hi"], directory: "/tmp", macName: "Mac", lifetime: 3600,
-            replyKey: SoftKey(), now: now)
+            replyKey: .make(), now: now)
         let box = try out.sealed(from: mac, to: phone)
         return (out, try IncomingRequest(box, id: out.request.id, inboxKey: inbox, macKey: mac.publicKey))
     }
@@ -39,11 +54,33 @@ struct Devices {
     #expect(throws: (any Error).self) { try second.secret(from: answer, phone: d.phone) }
 }
 
+/// Breaking one of the two algorithms must not be enough.
+@Test func bothKeysAreNeededToOpenABox() throws {
+    let key = SoftPair.make(), sender = SoftKey(), data = Data("made-up value".utf8), context = Data("c".utf8)
+    let onlyP256 = SoftPair(p256: key.p256, mlkem: try MLKEM768.PrivateKey())
+    let onlyMLKEM = SoftPair(p256: SoftKey(), mlkem: key.mlkem)
+    let plain = try Sealing.seal(data, to: key.publicKey, for: .item, context: context)
+    let signed = try Sealing.seal(data, to: key.publicKey, from: sender, for: .request, context: context)
+    #expect(try Sealing.open(plain, with: key, for: .item, context: context) == data)
+    #expect(try Sealing.open(signed, with: key, from: sender.publicKey, for: .request, context: context) == data)
+    for half in [onlyP256, onlyMLKEM] {
+        #expect(throws: (any Error).self) { try Sealing.open(plain, with: half, for: .item, context: context) }
+        #expect(throws: (any Error).self) {
+            try Sealing.open(signed, with: half, from: sender.publicKey, for: .request, context: context)
+        }
+    }
+    var stripped = signed
+    stripped.mlkemCiphertext = nil
+    #expect(throws: SealwaxError.protocolError) {
+        try Sealing.open(stripped, with: key, from: sender.publicKey, for: .request, context: context)
+    }
+}
+
 @Test func onlyTheApprovalKeyApproves() throws {
     let d = Devices()
     let (_, incoming) = try d.ask()
     #expect(throws: (any Error).self) { try incoming.approve(with: d.inbox) }
-    #expect(throws: (any Error).self) { try incoming.approve(with: SoftKey()) }
+    #expect(throws: (any Error).self) { try incoming.approve(with: .make()) }
 }
 
 @Test func aRequestFromAnotherMacIsRefused() throws {
@@ -61,7 +98,7 @@ struct Devices {
     var item = try VaultItem(name: "RELEASE_KEY", secret: Data("made-up value".utf8), approvalKey: d.approval.publicKey)
     item.name = "HARMLESS"
     let out = try OutgoingRequest(
-        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo"], directory: "/", macName: "Mac", lifetime: 60, replyKey: SoftKey())
+        item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo"], directory: "/", macName: "Mac", lifetime: 60, replyKey: .make())
     let incoming = try IncomingRequest(
         out.sealed(from: d.mac, to: d.phone), id: out.request.id, inboxKey: d.inbox, macKey: d.mac.publicKey)
     #expect(throws: (any Error).self) { try incoming.approve(with: d.approval) }
@@ -106,22 +143,22 @@ struct Devices {
     let item = try VaultItem(name: "A", secret: Data([1]), approvalKey: d.approval.publicKey)
     let out = try OutgoingRequest(
         item: item, secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/sh", "-c", "a\nb\u{202E}c"], directory: "/", macName: "Mac", lifetime: 60,
-        replyKey: SoftKey())
+        replyKey: .make())
     #expect(out.request.displayCommand == #"/bin/sh -c 'a\u{a}b\u{202e}c'"#)
 }
 
 @Test func touchIDUnlocksTheSecretWithoutThePhone() throws {
-    let d = Devices(), touch = SoftKey()
+    let d = Devices(), touch = SoftPair.make()
     let secret = Data("made-up value".utf8)
-    func ask(_ mac: DevicePublicKey?) throws -> OutgoingRequest<SoftKey> {
+    func ask(_ mac: HybridPublicKey?) throws -> OutgoingRequest<SoftKey, MLKEM768.PrivateKey> {
         try OutgoingRequest(
             item: VaultItem(name: "A", secret: secret, approvalKey: d.approval.publicKey, macApprovalKey: mac),
             secrets: [SecretUse(variable: "TEST", reference: "op://Sealwax/Test/password")], command: ["/bin/echo"], directory: "/",
-            macName: "Mac", lifetime: 60, replyKey: SoftKey())
+            macName: "Mac", lifetime: 60, replyKey: .make())
     }
     let out = try ask(touch.publicKey)
     #expect(try out.secret(approvedWith: touch) == secret)
-    #expect(throws: (any Error).self) { try out.secret(approvedWith: SoftKey()) }
+    #expect(throws: (any Error).self) { try out.secret(approvedWith: SoftPair.make()) }
     #expect(throws: SealwaxError.expired) { try out.secret(approvedWith: touch, now: .now + 61) }
     #expect(throws: SealwaxError.noTouchID) { try ask(nil).secret(approvedWith: touch) }
 }

@@ -11,7 +11,7 @@ public struct VaultItem: Codable, Sendable {
     var macWrappedKey: Sealed?
     public var opensWithTouchID: Bool { macWrappedKey != nil }
 
-    public init(name: String, secret: Data, approvalKey: DevicePublicKey, macApprovalKey: DevicePublicKey? = nil) throws {
+    public init(name: String, secret: Data, approvalKey: HybridPublicKey, macApprovalKey: HybridPublicKey? = nil) throws {
         let key = SymmetricKey(size: .bits256)
         self.name = name
         value = try AES.GCM.seal(secret, using: key, authenticating: Data(name.utf8)).combined!
@@ -76,7 +76,7 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     /// The name of the vault item that `wrappedKey` opens.
     var itemName: String
     var wrappedKey: Sealed
-    var replyKey: Data
+    var replyKey: HybridPublicKey
 
     /// Such as "Item/field" or "3 secrets".
     public var summary: String { secrets.count == 1 ? secrets[0].name : "\(secrets.count) secrets" }
@@ -103,21 +103,21 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
 }
 
 /// The Mac's side of one request. `replyKey` exists only for this request, so an answer works once.
-public struct OutgoingRequest<ReplyKey: HPKEDiffieHellmanPrivateKey & Sendable>: Sendable
-where ReplyKey.PublicKey == DevicePublicKey {
+public struct OutgoingRequest<P: HPKEDiffieHellmanPrivateKey & Sendable, M: KEMPrivateKey>: Sendable
+where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
     public let request: AccessRequest
     let item: VaultItem
     let bytes: Data
-    let replyKey: ReplyKey
+    let replyKey: HybridKey<P, M>
 
     public init(
         item: VaultItem, secrets: [SecretUse], command: [String], directory: String, files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
-        replyKey: ReplyKey, now: Date = .now
+        replyKey: HybridKey<P, M>, now: Date = .now
     ) throws {
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
             command: command, directory: directory, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
-            replyKey: replyKey.publicKey.x963Representation)
+            replyKey: replyKey.publicKey)
         self.item = item
         self.replyKey = replyKey
         bytes = try JSONEncoder().encode(request)
@@ -126,13 +126,12 @@ where ReplyKey.PublicKey == DevicePublicKey {
     public func sealed<K: HPKEDiffieHellmanPrivateKey>(from macKey: K, to phone: PairedPhone) throws -> Sealed
     where K.PublicKey == DevicePublicKey {
         try Sealing.seal(
-            bytes, to: DevicePublicKey(x963Representation: phone.inboxKey), from: macKey, for: .request,
+            bytes, to: phone.inbox, from: macKey, for: .request,
             context: Data(request.id.uuidString.utf8))
     }
 
     /// Returns the secret after an approval on this Mac. `approvalKey` must already be unlocked with Touch ID.
-    public func secret<K: HPKEDiffieHellmanPrivateKey>(approvedWith approvalKey: K, now: Date = .now) throws -> Data
-    where K.PublicKey == DevicePublicKey {
+    public func secret<A, B>(approvedWith approvalKey: HybridKey<A, B>, now: Date = .now) throws -> Data {
         guard now < request.expiresAt else { throw SealwaxError.expired }
         guard let wrapped = item.macWrappedKey else { throw SealwaxError.noTouchID }
         return try item.open(
@@ -169,29 +168,25 @@ public struct IncomingRequest: Sendable, Identifiable {
     let bytes: Data
     public var id: UUID { request.id }
 
-    public init<K: HPKEDiffieHellmanPrivateKey>(
-        _ box: Sealed, id: UUID, inboxKey: K, macKey: DevicePublicKey
-    ) throws where K.PublicKey == DevicePublicKey {
+    public init<P, M>(_ box: Sealed, id: UUID, inboxKey: HybridKey<P, M>, macKey: DevicePublicKey) throws {
         bytes = try Sealing.open(box, with: inboxKey, from: macKey, for: .request, context: Data(id.uuidString.utf8))
         request = try JSONDecoder().decode(AccessRequest.self, from: bytes)
         guard request.id == id else { throw SealwaxError.protocolError }
     }
 
     /// `approvalKey` must already be unlocked with Face ID.
-    public func approve<K: HPKEDiffieHellmanPrivateKey>(with approvalKey: K, now: Date = .now) throws -> Answer
-    where K.PublicKey == DevicePublicKey {
+    public func approve<P, M>(with approvalKey: HybridKey<P, M>, now: Date = .now) throws -> Answer {
         guard now < request.expiresAt else { throw SealwaxError.expired }
         let key = try Sealing.open(
             request.wrappedKey, with: approvalKey, for: .item, context: Data(request.itemName.utf8))
         return .approved(try Sealing.seal(
-            key, to: DevicePublicKey(x963Representation: request.replyKey), from: approvalKey, for: .approval,
+            key, to: request.replyKey, from: approvalKey.p256, for: .approval,
             context: Data(SHA256.hash(data: bytes))))
     }
 
-    public func deny<K: HPKEDiffieHellmanPrivateKey>(with inboxKey: K) throws -> Answer
-    where K.PublicKey == DevicePublicKey {
+    public func deny<P, M>(with inboxKey: HybridKey<P, M>) throws -> Answer {
         .denied(try Sealing.seal(
-            Data(), to: DevicePublicKey(x963Representation: request.replyKey), from: inboxKey, for: .denial,
+            Data(), to: request.replyKey, from: inboxKey.p256, for: .denial,
             context: Data(SHA256.hash(data: bytes))))
     }
 }

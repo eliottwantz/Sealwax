@@ -20,6 +20,15 @@ Repeat `--secret` to use several secrets with one approval.
 - The Mac app then reads the secret and runs the command itself. The CLI gets only the command's output, with the
   secret hidden.
 
+## Encryption
+
+Messages use HPKE with P-256, and an ML-KEM-768 secret as HPKE's pre-shared key. Someone who records them today must
+break both later, so a quantum computer alone isn't enough. Every private key is in a Secure Enclave. Face ID and Touch
+ID guard the P-256 approval keys.
+
+Proof of who sent a message is P-256 only, because forging it would need a quantum computer at that moment. Commit
+signatures are P-256 as well: GitHub doesn't accept post-quantum signing keys yet.
+
 ## Signing commits
 
 `sealwax-sign` signs Git and jj commits with a key made in this Mac's Secure Enclave. The key can't be copied, and signs

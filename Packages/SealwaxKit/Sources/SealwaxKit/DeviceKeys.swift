@@ -2,6 +2,19 @@ import CryptoKit
 import Foundation
 import Security
 
+/// Names of the saved items. A number goes up when a format changes, so that old data is never misread.
+public enum SavedItem {
+    public static let mlkem = "mlkem"
+    /// On the iPhone.
+    public static let inbox = "inbox", approval = "approval", mac = "mac-2"
+    /// On the Mac.
+    public static let macIdentity = "mac-identity", macApproval = "mac-approval", phone = "phone-2"
+    public static let token = "1password-2"
+
+    /// Deletes what the version without post-quantum encryption saved. It needs a new pairing.
+    public static func deleteOld() { for name in ["mac", "phone", "1password"] { KeychainStore.delete(name) } }
+}
+
 /// Small items in the data protection keychain, readable only by Sealwax and only on this device.
 public enum KeychainStore {
     private static func query(_ name: String) -> [CFString: Any] {
@@ -33,11 +46,27 @@ public enum KeychainStore {
 }
 
 public typealias EnclaveKey = SecureEnclave.P256.KeyAgreement.PrivateKey
+public typealias EnclaveMLKEM = SecureEnclave.MLKEM768.PrivateKey
+public typealias EnclavePair = HybridKey<EnclaveKey, EnclaveMLKEM>
+
+extension SecureEnclave.MLKEM768.PrivateKey {
+    /// This device's ML-KEM key, made on first use. Works while the device is locked, and asks for nothing.
+    public static func saved() throws -> EnclaveMLKEM {
+        if let saved = try KeychainStore.read(SavedItem.mlkem) { return try EnclaveMLKEM(dataRepresentation: saved) }
+        let key = try EnclaveMLKEM(accessControl: EnclaveKey.backgroundAccess())
+        try KeychainStore.write(key.dataRepresentation, SavedItem.mlkem)
+        return key
+    }
+}
 
 extension SecureEnclave.P256.KeyAgreement.PrivateKey {
     /// A key that works while the device is locked, and asks for nothing.
     public static func background() throws -> EnclaveKey {
-        try make(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage)
+        try EnclaveKey(accessControl: backgroundAccess())
+    }
+
+    static func backgroundAccess() throws -> SecAccessControl {
+        try access(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage)
     }
 
     /// The access rule of the approval key: Face ID or Touch ID, no passcode, and gone if the enrolled faces change.
@@ -55,10 +84,6 @@ extension SecureEnclave.P256.KeyAgreement.PrivateKey {
         let key = try background()
         try KeychainStore.write(key.dataRepresentation, name)
         return key
-    }
-
-    private static func make(_ accessible: CFString, _ flags: SecAccessControlCreateFlags) throws -> EnclaveKey {
-        try EnclaveKey(accessControl: access(accessible, flags))
     }
 
     private static func access(_ accessible: CFString, _ flags: SecAccessControlCreateFlags) throws -> SecAccessControl {

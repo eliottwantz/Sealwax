@@ -27,10 +27,11 @@ final class Broker {
     static let lifetime: TimeInterval = 3600
 
     init() {
+        SavedItem.deleteOld()
         do {
-            identity = try EnclaveKey.background(named: "mac-identity")
-            phone = try KeychainStore.read("phone").map { try JSONDecoder().decode(PairedPhone.self, from: $0) }
-            access = try KeychainStore.read("1password").map { try JSONDecoder().decode(VaultItem.self, from: $0) }
+            identity = try EnclaveKey.background(named: SavedItem.macIdentity)
+            phone = try KeychainStore.read(SavedItem.phone).map { try JSONDecoder().decode(PairedPhone.self, from: $0) }
+            access = try KeychainStore.read(SavedItem.token).map { try JSONDecoder().decode(VaultItem.self, from: $0) }
             try Connection.listen { connection in
                 guard let run = try? connection.receive(RunCommand.self) else { return }
                 let task = Task { await self.handle(run, connection) }
@@ -77,11 +78,11 @@ final class Broker {
             while Date.now < end {
                 if let box = try await mailbox.get(Sealed.self, .pairing, offer.id) {
                     let phone = try PairedPhone.open(box, offer: offer, macKey: identity)
-                    try KeychainStore.write(JSONEncoder().encode(phone), "phone")
+                    try KeychainStore.write(JSONEncoder().encode(phone), SavedItem.phone)
                     self.phone = phone
                     // The token was sealed to the previous phone, which must not keep its access.
                     access = nil
-                    KeychainStore.delete("1password")
+                    KeychainStore.delete(SavedItem.token)
                     try? await mailbox.delete(.pairing, offer.id)
                     Log.write("paired")
                     return
@@ -96,7 +97,7 @@ final class Broker {
     func removePhone() {
         // A request that is already out could still be approved by that phone.
         for request in waiting { deny(request) }
-        KeychainStore.delete("phone")
+        KeychainStore.delete(SavedItem.phone)
         phone = nil
         if access?.opensWithTouchID != true { disconnect() }
         Log.write("iPhone removed")
@@ -105,8 +106,8 @@ final class Broker {
     /// Deletes the 1Password token from this Mac.
     func disconnect() {
         for request in waiting { deny(request) }
-        KeychainStore.delete("1password")
-        KeychainStore.delete("mac-approval")
+        KeychainStore.delete(SavedItem.token)
+        KeychainStore.delete(SavedItem.macApproval)
         access = nil
         problem = nil
         Log.write("1Password disconnected")
@@ -123,9 +124,9 @@ final class Broker {
             }
             let item = try VaultItem(
                 name: "1Password", secret: Data(token.utf8),
-                approvalKey: DevicePublicKey(x963Representation: phone.approvalKey),
+                approvalKey: phone.approval,
                 macApprovalKey: makeTouchIDKey())
-            try KeychainStore.write(JSONEncoder().encode(item), "1password")
+            try KeychainStore.write(JSONEncoder().encode(item), SavedItem.token)
             access = item
             problem = nil
             Log.write("1Password connected")
@@ -133,31 +134,33 @@ final class Broker {
     }
 
     /// Returns nil on a Mac without Touch ID, where only the phone approves.
-    private func makeTouchIDKey() throws -> DevicePublicKey? {
+    private func makeTouchIDKey() throws -> HybridPublicKey? {
         guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
         let key = try EnclaveKey.biometric()
-        try KeychainStore.write(key.dataRepresentation, "mac-approval")
-        return key.publicKey
+        try KeychainStore.write(key.dataRepresentation, SavedItem.macApproval)
+        return try EnclavePair(p256: key, mlkem: .saved()).publicKey
     }
 
     // MARK: Approval on this Mac
 
     private enum Decision: Sendable {
         case phone(Answer)
-        case touchID(EnclaveKey)
+        case touchID(EnclavePair)
         case denied
     }
 
     func approve(_ request: AccessRequest) async {
         do {
-            guard let saved = try KeychainStore.read("mac-approval") else { throw SealwaxError.noTouchID }
+            guard let saved = try KeychainStore.read(SavedItem.macApproval) else { throw SealwaxError.noTouchID }
             // One Touch ID check covers this approval only.
             let context = LAContext()
             try await context.evaluateAccessControl(
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
                 localizedReason: "let one command use \(request.summary)")
             local[request.id]?.yield(
-                .touchID(try EnclaveKey(dataRepresentation: saved, authenticationContext: context)))
+                .touchID(
+                    try EnclavePair(
+                        p256: EnclaveKey(dataRepresentation: saved, authenticationContext: context), mlkem: .saved())))
             problem = nil
         } catch let error as LAError where [.userCancel, .systemCancel, .appCancel].contains(error.code) {
         } catch { problem = error.localizedDescription }
@@ -195,7 +198,7 @@ final class Broker {
         let outgoing = try OutgoingRequest(
             item: access, secrets: run.secrets, command: command, directory: directory, files: files,
             macName: Host.current().localizedName ?? "Mac", lifetime: Self.lifetime,
-            replyKey: EnclaveKey.background())
+            replyKey: EnclavePair(p256: .background(), mlkem: .generate()))
         let request = outgoing.request
         var entry = HistoryEntry(
             id: request.id, date: request.createdAt, secrets: request.secrets, command: request.displayCommand,
@@ -255,7 +258,7 @@ final class Broker {
 
     /// Asks both devices. The first answer wins, and the request disappears from both.
     private func token(
-        for outgoing: OutgoingRequest<EnclaveKey>, phone: PairedPhone?, identity: EnclaveKey, _ connection: Connection
+        for outgoing: OutgoingRequest<EnclaveKey, EnclaveMLKEM>, phone: PairedPhone?, identity: EnclaveKey, _ connection: Connection
     ) async throws -> Data {
         let request = outgoing.request, id = request.id
         let (decisions, continuation) = AsyncStream.makeStream(of: Decision.self)
