@@ -3,7 +3,7 @@ import SealwaxKit
 import Security
 
 /// Runs programs for Sealwax. Secrets go only into the child's environment.
-nonisolated enum Runner {
+enum Runner {
     static func resolve(_ name: String, path: String?, directory: String) throws -> String {
         let base = URL(filePath: directory, directoryHint: .isDirectory)
         let candidates =
@@ -57,7 +57,7 @@ nonisolated enum Runner {
 }
 
 /// Reads one secret from 1Password with the service account token that an approval unlocked.
-nonisolated enum OnePassword {
+enum OnePassword {
     static let vaultPrefix = "op://Sealwax/"
     static let requirement =
         #"anchor apple generic and identifier "com.1password.op" and certificate leaf[subject.OU] = "2BUA8C4S2C""#
@@ -94,7 +94,7 @@ nonisolated enum OnePassword {
     }
 }
 
-nonisolated final class Collector: @unchecked Sendable {
+final class Collector: @unchecked Sendable {
     private let lock = NSLock()
     private var storage = Data()
     var data: Data { lock.withLock { storage } }
@@ -102,7 +102,7 @@ nonisolated final class Collector: @unchecked Sendable {
 }
 
 /// The running command, or a note that it must not start.
-nonisolated final class ChildProcess: @unchecked Sendable {
+final class ChildProcess: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var stopped = false
@@ -121,7 +121,7 @@ nonisolated final class ChildProcess: @unchecked Sendable {
 }
 
 /// A masker that two threads can't use at once.
-nonisolated final class MaskedStream: @unchecked Sendable {
+final class MaskedStream: @unchecked Sendable {
     private let lock = NSLock()
     private var masker: Masker
     private let send: @Sendable (Data) -> Void

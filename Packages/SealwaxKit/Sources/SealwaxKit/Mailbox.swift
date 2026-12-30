@@ -67,6 +67,24 @@ public struct Mailbox: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Does everything the devices do in iCloud once, with an empty box, and cleans up.
+    public func selfCheck(_ log: (String) -> Void) async throws {
+        let id = UUID()
+        try await put(Sealed(encapsulatedKey: Data(), ciphertext: Data()), .request, id)
+        log("saved a message")
+        try await subscribeToRequests()
+        log("subscribed")
+        _ = try await database.deleteSubscription(withID: "requests")
+        log("unsubscribed")
+        let found = try await requests().contains { $0.id == id }
+        log("listed, found=\(found)")
+        try await delete(.request, id)
+        let gone = try await get(Sealed.self, .request, id) == nil
+        guard found, gone else { throw SealwaxError.protocolError }
+    }
+    #endif
+
     /// Asks iCloud to notify this device about new requests. The text is fixed: iCloud can't read the request.
     /// A message must have been saved before, or iCloud doesn't know the record type yet.
     public func subscribeToRequests() async throws {

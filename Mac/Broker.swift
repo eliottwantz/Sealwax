@@ -48,6 +48,12 @@ final class Broker {
                     try await Task.sleep(for: .seconds(5))
                 }
             }
+            Log.write("iCloud is ready")
+            #if DEBUG
+            do { try await mailbox.selfCheck { Log.write("self-check: \($0)") }; Log.write("iCloud check passed") } catch {
+                Log.write("iCloud check failed: \(error)")
+            }
+            #endif
             let offer = PairingOffer(macKey: identity.publicKey)
             self.offer = offer
             defer { self.offer = nil }
@@ -178,7 +184,7 @@ final class Broker {
 }
 
 /// What happened and whether the Mac was locked. Never a secret.
-nonisolated enum Log {
+enum Log {
     static let url = URL.applicationSupportDirectory.appending(path: "Sealwax/events.log")
     static var locked: Bool {
         (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
