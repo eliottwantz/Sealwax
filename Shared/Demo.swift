@@ -1,0 +1,78 @@
+#if DEBUG
+import CryptoKit
+import Foundation
+import SealwaxKit
+
+/// Made-up data for looking at every screen without iCloud, the keychain or a second device. Start with `-demo one`.
+/// It isn't in release builds.
+enum Demo: String {
+    case unpaired, pairing, connect, loading, empty, one, several, long, problem
+
+    static let current = UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
+    static let mac = P256.KeyAgreement.PrivateKey()
+
+    var macKey: DevicePublicKey? { self == .unpaired ? nil : Self.mac.publicKey }
+    var problem: String? { self == .problem ? "The Internet connection appears to be offline." : nil }
+
+    var requests: [IncomingRequest] {
+        let one = (["GITHUB_TOKEN": "GitHub/token"], ["/usr/local/bin/gh", "release", "create", "v1.2.0"])
+        let two = (
+            ["API_KEY": "App Store Connect/API/private key", "ISSUER": "App Store Connect/API/issuer"],
+            ["/bin/sh", "-c", #"./release.sh --notarize --key "$API_KEY" --issuer "$ISSUER""#]
+        )
+        let long = (
+            ["DEPLOYMENT_DATABASE_PASSWORD": "Production Database With a Long Name/connection/password"],
+            ["/usr/bin/env", "python3", "-c"] + (1...14).map { "print('step \($0) of a long made-up script')" }
+        )
+        return switch self {
+        case .unpaired, .pairing, .connect, .loading, .empty, .problem: []
+        case .one: [Self.request(one.0, one.1)]
+        case .several: [Self.request(two.0, two.1), Self.request(one.0, one.1)]
+        case .long: [Self.request(long.0, long.1)]
+        }
+    }
+
+    private typealias Pair = HybridKey<P256.KeyAgreement.PrivateKey, MLKEM768.PrivateKey>
+    private static let phoneKey = Pair(p256: .init(), mlkem: try! .init())
+    static let phone = PairedPhone(
+        name: "My iPhone", inboxKey: phoneKey.p256.publicKey, approvalKey: phoneKey.p256.publicKey,
+        mlkemKey: phoneKey.mlkem.publicKey)
+    static let access = try! VaultItem(
+        name: "Demo", secret: Data("made-up".utf8), approvalKey: phoneKey.publicKey, macApprovalKey: phoneKey.publicKey)
+
+    private static func request(_ secrets: [String: String], _ command: [String]) -> IncomingRequest {
+        let out = try! OutgoingRequest(
+            item: access,
+            secrets: secrets.sorted { $0.key < $1.key }
+                .map { SecretUse(variable: $0.key, reference: "op://Sealwax/" + $0.value) },
+            command: command, directory: "/Users/me/Dev/Example",
+            files: JSONDecoder().decode(
+                [FileFingerprint].self, from: Data(#"[{"path":"\#(command[0])","hash":"AA=="}]"#.utf8)),
+            macName: "My MacBook Pro", lifetime: 3600, replyKey: Pair(p256: .init(), mlkem: .init()),
+            now: .now - 44)
+        let box = try! out.sealed(from: mac, to: phone)
+        return try! IncomingRequest(box, id: out.request.id, inboxKey: phoneKey, macKey: mac.publicKey)
+    }
+}
+
+#if os(macOS)
+extension Demo {
+    var history: [HistoryEntry] {
+        let samples: [(Double, String, String, HistoryEntry.Outcome, String?, Int32?, String?)] = [
+            (0.1, "GitHub/token", "/usr/local/bin/gh release create v1.2.0", .ran, "Touch ID", 0, nil),
+            (2, "App Store Connect/API/private key", "/bin/sh ./release.sh --notarize", .ran, "My iPhone", 1, nil),
+            (20, "GitHub/token", "/usr/bin/curl https://example.com/upload", .denied, "My iPhone", nil, nil),
+            (26, "Example/password", "/usr/bin/make deploy", .expired, nil, nil, nil),
+            (50, "Example/password", "/usr/bin/make deploy", .failed, "Touch ID", nil,
+             "Not run: /Users/me/Dev/Example/Makefile changed after the request."),
+        ]
+        return self == .empty ? [] : samples.map {
+            HistoryEntry(
+                id: UUID(), date: .now - $0.0 * 3600,
+                secrets: [SecretUse(variable: "TOKEN", reference: "op://Sealwax/" + $0.1)], command: $0.2,
+                directory: "/Users/me/Dev/Example", outcome: $0.3, device: $0.4, exitCode: $0.5, reason: $0.6)
+        }
+    }
+}
+#endif
+#endif

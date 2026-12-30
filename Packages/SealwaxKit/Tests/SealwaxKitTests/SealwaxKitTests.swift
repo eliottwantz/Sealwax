@@ -252,3 +252,18 @@ struct Devices {
     #expect(short > 0)
 }
 #endif
+
+/// Shown notifications must be recognized, or they stay on the iPhone after an answer on the Mac.
+@Test func notificationsNameTheirRequest() {
+    let id = UUID()
+    func push(_ name: String) -> [AnyHashable: Any] {
+        ["ck": ["ce": 2, "cid": "iCloud.test", "nid": UUID().uuidString,
+                "qry": ["dbs": 1, "fo": 1, "rid": name, "zid": "Mail", "zoid": "_defaultOwner__", "sid": "requests-2"]]]
+    }
+    #expect(Mailbox.subject(of: push("request-\(id)"))?.request == id)
+    #expect(Mailbox.subject(of: push("request-\(id)"))?.handled == false)
+    #expect(Mailbox.subject(of: push("handled-\(id)"))?.handled == true)
+    #expect(Mailbox.subject(of: push("answer-\(id)")) == nil)
+    #expect(Mailbox.subject(of: [Mailbox.shownRequestKey: id.uuidString])?.request == id)
+    #expect(Mailbox.subject(of: [:]) == nil)
+}

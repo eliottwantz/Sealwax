@@ -5,10 +5,10 @@ import Foundation
 public struct Mailbox: Sendable {
     public enum Kind: String, Sendable { case pairing, request, answer }
 
+    public static let shownRequestKey = "sealwax-request"
     static let recordType = "Message"
     /// Changes whenever the subscription does, because a saved one is never updated.
     static let subscriptionID = "requests-2"
-    static let changesID = "changes-1"
     let container = CKContainer(identifier: "iCloud.com.develiott.Sealwax")
     let zone = CKRecordZone.ID(zoneName: "Mail")
     var database: CKDatabase { container.privateCloudDatabase }
@@ -54,12 +54,32 @@ public struct Mailbox: Sendable {
         catch let error as CKError where error.code == .unknownItem {}
     }
 
-    /// The request that a notification is about.
-    public static func requestID(from userInfo: [AnyHashable: Any]) -> UUID? {
+    /// Tells the phone that it isn't needed for this request anymore. The marker counts as a request in iCloud, so it
+    /// sends a notification, and that runs the extension even when the app was swiped away.
+    public func markHandled(_ id: UUID) async throws {
+        let record = CKRecord(recordType: Self.recordType, recordID: handledID(id))
+        record["kind"] = Kind.request.rawValue
+        record["box"] = Data()
+        _ = try await database.save(record)
+    }
+
+    /// The notification has everything it needs in its own data, so the marker can go right after it was sent.
+    public func deleteHandledMark(_ id: UUID) async throws {
+        do { _ = try await database.deleteRecord(withID: handledID(id)) }
+        catch let error as CKError where error.code == .unknownItem {}
+    }
+
+    private func handledID(_ id: UUID) -> CKRecord.ID { .init(recordName: "handled-\(id.uuidString)", zoneID: zone) }
+
+    /// The request that a notification is about, and whether it says that the request was handled.
+    public static func subject(of userInfo: [AnyHashable: Any]) -> (request: UUID, handled: Bool)? {
+        // Written by the notification extension, for finding a notification again after it was shown.
+        if let text = userInfo[shownRequestKey] as? String, let id = UUID(uuidString: text) { return (id, false) }
         guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
-            let name = notification.recordID?.recordName, name.hasPrefix("request-")
+            let parts = notification.recordID?.recordName.split(separator: "-", maxSplits: 1), parts.count == 2,
+            parts[0] == "request" || parts[0] == "handled", let id = UUID(uuidString: String(parts[1]))
         else { return nil }
-        return UUID(uuidString: String(name.dropFirst("request-".count)))
+        return (id, parts[0] == "handled")
     }
 
     public func requests() async throws -> [(id: UUID, box: Sealed)] {
@@ -76,7 +96,8 @@ public struct Mailbox: Sendable {
             $0.recordID.recordName.dropFirst("answer-".count)
         })
         return records.compactMap { record in
-            guard record["kind"] == Kind.request.rawValue, let data = record["box"] as? Data else { return nil }
+            guard record["kind"] == Kind.request.rawValue, record.recordID.recordName.hasPrefix("request-"),
+                let data = record["box"] as? Data else { return nil }
             let name = record.recordID.recordName.dropFirst("request-".count)
             guard !answered.contains(name), let id = UUID(uuidString: String(name)),
                 let box = try? JSONDecoder().decode(Sealed.self, from: data)
@@ -92,6 +113,12 @@ public struct Mailbox: Sendable {
         }
     }
 
+    /// The names of all messages in iCloud, to find ones that were left behind.
+    public func messageNames() async throws -> [String] {
+        try await database.recordZoneChanges(inZoneWith: zone, since: nil).modificationResultsByID.keys
+            .map(\.recordName)
+    }
+
     #if DEBUG
     /// Does everything the devices do in iCloud once, with an empty box, and cleans up.
     public func selfCheck(_ log: (String) -> Void) async throws {
@@ -101,7 +128,6 @@ public struct Mailbox: Sendable {
         try await subscribe()
         log("subscribed")
         _ = try await database.deleteSubscription(withID: Self.subscriptionID)
-        _ = try await database.deleteSubscription(withID: Self.changesID)
         log("unsubscribed")
         let found = try await requests().contains { $0.id == id }
         log("listed, found=\(found)")
@@ -115,22 +141,8 @@ public struct Mailbox: Sendable {
     /// A message must have been saved before, or iCloud doesn't know the record type yet.
     public func subscribe() async throws {
         try await subscribeToRequests()
-        // Only tidies up, so requests must work without it. `describeSubscriptions` shows whether it exists.
-        try? await subscribeToChanges()
-    }
-
-    /// Wakes the app without showing anything, so that it can remove notifications about answered requests.
-    /// iOS may delay or skip this.
-    private func subscribeToChanges() async throws {
-        do {
-            _ = try await database.subscription(for: Self.changesID)
-        } catch let error as CKError where error.code == .unknownItem {
-            let subscription = CKRecordZoneSubscription(zoneID: zone, subscriptionID: Self.changesID)
-            let info = CKSubscription.NotificationInfo()
-            info.shouldSendContentAvailable = true
-            subscription.notificationInfo = info
-            _ = try await database.save(subscription)
-        }
+        // Version 0.4 used silent notifications, which never reach an app that was swiped away.
+        _ = try? await database.deleteSubscription(withID: "changes-1")
     }
 
     private func subscribeToRequests() async throws {

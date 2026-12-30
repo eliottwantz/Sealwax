@@ -1,3 +1,4 @@
+import CloudKit
 import CoreGraphics
 import CryptoKit
 import Foundation
@@ -20,7 +21,8 @@ final class Broker {
     private var pairing = false
     /// Which device answered each running request.
     private var deciders: [UUID: String] = [:]
-    let history = History()
+    private var askedPhone: Set<UUID> = []
+    let history: History
     private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
@@ -29,6 +31,18 @@ final class Broker {
     static let headStart: TimeInterval = 10
 
     init() {
+        #if DEBUG
+        if let demo = Demo.current {
+            history = History(demo: demo.history)
+            phone = demo == .unpaired || demo == .pairing ? nil : Demo.phone
+            access = [.unpaired, .pairing, .connect].contains(demo) ? nil : Demo.access
+            offer = demo == .pairing ? PairingOffer(macKey: Demo.mac.publicKey) : nil
+            problem = demo.problem
+            waiting = demo.requests.map(\.request)
+            return
+        }
+        #endif
+        history = History()
         SavedItem.deleteOld()
         do {
             identity = try EnclaveKey.background(named: SavedItem.macIdentity)
@@ -263,18 +277,22 @@ final class Broker {
         for outgoing: OutgoingRequest<EnclaveKey, EnclaveMLKEM>, phone: PairedPhone?, identity: EnclaveKey, _ connection: Connection
     ) async throws -> Data {
         let request = outgoing.request, id = request.id
+        var answeredByPhone = false
         let (decisions, continuation) = AsyncStream.makeStream(of: Decision.self)
         local[id] = continuation
         waiting.append(request)
         defer {
             local[id] = nil
             waiting.removeAll { $0.id == id }
+            let phoneIsWaiting = askedPhone.remove(id) != nil && !answeredByPhone
             Task { [mailbox] in
-                try? await mailbox.delete(.request, id)
-                try? await mailbox.delete(.answer, id)
+                await Self.persist("delete the request") { try await mailbox.delete(.request, id) }
+                await Self.persist("delete the answer") { try await mailbox.delete(.answer, id) }
+                if phoneIsWaiting { await Self.persist("tell the iPhone") { try await mailbox.markHandled(id) } }
                 // Sending may have been cut off by the answer, and still have reached iCloud after the first delete.
                 try? await Task.sleep(for: .seconds(5))
-                try? await mailbox.delete(.request, id)
+                await Self.persist("delete the request") { try await mailbox.delete(.request, id) }
+                if phoneIsWaiting { await Self.persist("delete the mark") { try await mailbox.deleteHandledMark(id) } }
             }
         }
         Log.write("asked \(id) locked=\(Log.locked)")
@@ -285,7 +303,7 @@ final class Broker {
             group.addTask {
                 if let box {
                     if canWait { try await self.giveHeadStart() }
-                    Log.write("asking the iPhone \(id)")
+                    await self.willAskPhone(id)
                     try await self.deliver(box, request)
                     return .phone(try await self.answer(to: request))
                 }
@@ -301,6 +319,7 @@ final class Broker {
         let device: String
         switch decision {
         case .phone(let answer):
+            answeredByPhone = true
             guard let phone else { throw SealwaxError.notPaired }
             deciders[id] = phone.name
             do { (secret, device) = (try outgoing.secret(from: answer, phone: phone), phone.name) } catch {
@@ -317,6 +336,23 @@ final class Broker {
         }
         Log.write("approved \(id) with \(device), locked=\(Log.locked), after \(Int(-request.createdAt.timeIntervalSinceNow))s")
         return secret
+    }
+
+    /// A message left in iCloud would keep asking the iPhone, so a network failure is tried again for a few minutes.
+    private static func persist(_ what: String, _ body: () async throws -> Void) async {
+        for attempt in 1...20 {
+            do { return try await body() } catch {
+                // Saved by an earlier try whose reply was lost.
+                if (error as? CKError)?.code == .serverRecordChanged { return }
+                Log.write("couldn't \(what), try \(attempt): \(error.localizedDescription)")
+                try? await Task.sleep(for: .seconds(min(attempt * 3, 15)))
+            }
+        }
+    }
+
+    private func willAskPhone(_ id: UUID) {
+        askedPhone.insert(id)
+        Log.write("asking the iPhone \(id)")
     }
 
     /// Someone using this Mac will probably answer here, and then the iPhone needn't ring. Ends early if the Mac locks.

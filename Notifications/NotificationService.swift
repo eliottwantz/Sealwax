@@ -12,8 +12,15 @@ final class NotificationService: UNNotificationServiceExtension {
     ) {
         let delivery = Delivery(original: request.content, handler: contentHandler)
         self.delivery = delivery
-        guard let id = Mailbox.requestID(from: request.content.userInfo) else {
+        guard let (id, handled) = Mailbox.subject(of: request.content.userInfo) else {
             return delivery.finish(.failure(Problem("no request in the notification")))
+        }
+        if handled {
+            Task {
+                await Notifications.remove(about: id)
+                delivery.finish(.failure(SealwaxError.alreadyHandled))
+            }
+            return
         }
         Task {
             do { delivery.finish(.success(try await Self.open(id))) } catch { delivery.finish(.failure(error)) }
@@ -31,6 +38,36 @@ final class NotificationService: UNNotificationServiceExtension {
             box, id: id, inboxKey: EnclavePair(p256: EnclaveKey(dataRepresentation: inbox), mlkem: .saved()),
             macKey: DevicePublicKey(x963Representation: mac)
         ).request
+    }
+}
+
+private enum Notifications {
+    static func remove(about id: UUID) async {
+        let center = UNUserNotificationCenter.current()
+        // Removing is asynchronous and has no callback, and iOS may stop the extension once it has finished.
+        for _ in 0..<10 {
+            let shown = await center.deliveredNotifications()
+                .filter { Mailbox.subject(of: $0.request.content.userInfo)?.request == id }.map(\.request.identifier)
+            if shown.isEmpty { return }
+            center.removeDeliveredNotifications(withIdentifiers: shown)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Takes this notification away again once iOS shows it. iOS may stop the extension first, and then it stays.
+    static func removeSoon(about id: UUID) {
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "Remove a handled request") { expired in
+            guard !expired else { return }
+            let done = DispatchSemaphore(value: 0)
+            Task {
+                for _ in 0..<4 {
+                    try? await Task.sleep(for: .milliseconds(700))
+                    await remove(about: id)
+                }
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 6)
+        }
     }
 }
 
@@ -57,6 +94,9 @@ private final class Delivery: @unchecked Sendable {
         lock.unlock()
         guard let handler else { return }
         guard let content = original.mutableCopy() as? UNMutableNotificationContent else { return handler(original) }
+        if let id = Mailbox.subject(of: original.userInfo)?.request {
+            content.userInfo[Mailbox.shownRequestKey] = id.uuidString
+        }
         switch result {
         case .success(let request):
             // The name gets its own line, because a title is cut off after a few words.
@@ -65,10 +105,11 @@ private final class Delivery: @unchecked Sendable {
             content.body = request.displayCommand
         case .failure(SealwaxError.alreadyHandled):
             // It can't be dropped here, but it can stay silent and dark.
-            content.title = "Already answered"
-            content.body = "Your Mac doesn't need you for this one."
+            content.title = "Already handled"
+            content.body = "Your Mac doesn't need you for this request anymore."
             content.sound = nil
             content.interruptionLevel = .passive
+            if let id = Mailbox.subject(of: original.userInfo)?.request { Notifications.removeSoon(about: id) }
         case .failure(let error):
             content.subtitle = "No details: \(error.localizedDescription)"
         }

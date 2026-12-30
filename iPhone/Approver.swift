@@ -23,7 +23,6 @@ final class Approver {
     /// The Mac needs a few seconds to remove an answered request, which must not come back on screen meanwhile.
     private var answered: Set<UUID> = []
     private var isSubscribed = false
-    private var isCleaningUp = false
 
     struct Answering: Equatable {
         let id: UUID
@@ -91,31 +90,16 @@ final class Approver {
         } catch { problem = error.localizedDescription }
     }
 
-    /// iCloud woke the app in the background. Removes notifications about requests that the Mac has answered, and
-    /// keeps looking for most of the 30 seconds iOS allows, because an answer often comes right after the request.
-    func cleanUpNotifications() async {
-        guard macKey != nil, !isCleaningUp else { return }
-        isCleaningUp = true
-        defer { isCleaningUp = false }
-        let end = Date.now + 20
-        repeat {
-            let shown = await shownNotifications()
-            guard let waiting = try? await mailbox.requests() else { return }
-            removeNotifications(shown, except: Set(waiting.map(\.id)))
-            if waiting.isEmpty { return }
-            try? await Task.sleep(for: .seconds(3))
-        } while Date.now < end
-    }
-
     /// Notification identifiers with the request each is about.
-    private func shownNotifications() async -> [String: UUID] {
+    private func shownNotifications() async -> [String: UUID?] {
         await UNUserNotificationCenter.current().deliveredNotifications().reduce(into: [:]) {
-            $0[$1.request.identifier] = Mailbox.requestID(from: $1.request.content.userInfo)
+            $0.updateValue(Mailbox.subject(of: $1.request.content.userInfo)?.request, forKey: $1.request.identifier)
         }
     }
 
-    private func removeNotifications(_ shown: [String: UUID], except waiting: Set<UUID>) {
-        let old = shown.filter { !waiting.contains($0.value) }.map(\.key)
+    /// Also removes one that names no request, unless something is waiting that it could be about.
+    private func removeNotifications(_ shown: [String: UUID?], except waiting: Set<UUID>) {
+        let old = shown.filter { $0.value.map { !waiting.contains($0) } ?? waiting.isEmpty }.map(\.key)
         if !old.isEmpty { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: old) }
     }
 

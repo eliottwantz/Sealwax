@@ -45,7 +45,7 @@ struct ContentView: View {
             .overlay { if approver.requests.isEmpty { emptyState } }
             .refreshable { await approver.refresh() }
             .navigationTitle("Sealwax")
-            .navigationSubtitle(approver.requests.count < 2 ? "" : "\(approver.requests.count) waiting for you")
+            .toolbarTitleDisplayMode(.inlineLarge)
         }
     }
 
@@ -147,34 +147,6 @@ private struct AnswerStamp: View {
         .onChange(of: answer) { _, new in
             if let new { AccessibilityNotification.Announcement(new.approved ? "Approved" : "Denied").post() }
         }
-    }
-}
-
-struct SealImage: View {
-    let size: CGFloat
-    var body: some View {
-        Image(.seal).resizable().scaledToFit().frame(width: size, height: size)
-            .shadow(color: .black.opacity(0.25), radius: size / 14, y: size / 24)
-            .accessibilityHidden(true)
-    }
-}
-
-/// Black on light, white on dark. Red would read as "stop", and belongs to the seal.
-struct MainButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(Color(.systemBackground))
-            .frame(maxWidth: .infinity, minHeight: 52).padding(.horizontal, 12)
-            .background(Color.primary, in: .capsule)
-            .opacity(configuration.isPressed ? 0.7 : 1)
-    }
-}
-
-struct QuietButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(Color.primary)
-            .frame(maxWidth: .infinity, minHeight: 52).padding(.horizontal, 12)
-            .background(Color(.tertiarySystemFill), in: .capsule)
-            .opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 

@@ -20,11 +20,16 @@ final class RequestPanel {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let content = NSHostingController(rootView: RequestList(broker: broker))
         content.sizingOptions = .preferredContentSize
+        // The hidden title bar would leave an empty strip.
+        content.safeAreaRegions = []
         panel.contentViewController = content
         broker.onWaitingChange = { [weak self] waiting in
             // The content has its new size on the next turn of the run loop.
             Task { if waiting { self?.show() } else { self?.panel.orderOut(nil) } }
         }
+        #if DEBUG
+        if Demo.current != nil, !broker.waiting.isEmpty { Task { show() } }
+        #endif
     }
 
     private func show() {
@@ -41,38 +46,53 @@ struct RequestList: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 10) {
+                    SealImage(size: 30)
+                    Text(broker.waiting.count > 1 ? "\(broker.waiting.count) requests" : "Use a secret?").font(.headline)
+                }
                 ForEach(broker.waiting) { request in
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(request.secrets, id: \.variable) { secret in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(secret.name).font(.headline)
-                                Text("as $\(secret.variable)").font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(request.displayCommand).font(.callout.monospaced()).textSelection(.enabled)
-                        Text("In \(request.directory)")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        HStack {
-                            Button("Deny", role: .destructive) { broker.deny(request) }
-                            Spacer()
-                            if broker.access?.opensWithTouchID == true {
-                                Button("Approve", systemImage: "touchid") { Task { await broker.approve(request) } }
-                                    .buttonStyle(.borderedProminent)
-                            } else {
-                                Text("Approve on your iPhone").foregroundStyle(.secondary)
-                            }
-                        }
+                    VStack(alignment: .leading, spacing: 20) {
+                        RequestDetails(request: request)
+                        buttons(request)
                     }
                     .fixedSize(horizontal: false, vertical: true)
+                    if request.id != broker.waiting.last?.id { Divider() }
                 }
-                if let problem = broker.problem { Text(problem).foregroundStyle(.red) }
+                if let problem = broker.problem { ProblemNote(text: problem) }
             }
             .padding(20)
             .frame(width: 400, alignment: .leading)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .frame(maxHeight: 600)
+        .frame(maxHeight: 640)
         .fixedSize()
+    }
+
+    /// After the whole command, so that a long one has to be scrolled past.
+    private func buttons(_ request: AccessRequest) -> some View {
+        HStack(spacing: 10) {
+            Button("Deny") { broker.deny(request) }.buttonStyle(QuietButtonStyle())
+            if broker.access?.opensWithTouchID == true {
+                Button { Task { await broker.approve(request) } } label: {
+                    HStack(spacing: 6) { Image(systemName: "touchid").accessibilityHidden(true); Text("Approve") }
+                }
+                .buttonStyle(MainButtonStyle())
+            } else {
+                Text("Approve on your iPhone").foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+struct ProblemNote: View {
+    let text: String
+    var body: some View {
+        Label {
+            Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

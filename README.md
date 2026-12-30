@@ -16,8 +16,8 @@ Repeat `--secret` to use several secrets with one approval.
   and one in the Mac's that needs Touch ID. Nothing can use the token without one of them.
 - `sealwax run` sends the Mac app a request. The app seals it for the iPhone and leaves it in your private iCloud
   database. iCloud can't read it. The notification is decrypted on the iPhone.
-  While you're using the Mac, it asks there first and the iPhone 10 seconds later. The iPhone's notification goes
-  away after an answer on the Mac, as soon as iOS lets the app do that.
+  While you're using the Mac, it asks there first and the iPhone 10 seconds later. After an
+  answer on the Mac, the notification extension removes the iPhone's notification, even if the app was swiped away.
 - The first device to answer wins. When you approve on the iPhone, it sends back a key that opens only for that one request.
 - The Mac app then reads the secret and runs the command itself. The CLI gets only the command's output, with the
   secret hidden.
@@ -63,6 +63,7 @@ Reading one from 1Password without approval would need a token that works withou
 - `Packages/SealwaxKit`: encryption, pairing, requests and iCloud. Test it with `swift test`.
 - `Mac`, `iPhone`, `CLI`, `Sign`: the four programs, built from `Sealwax.xcodeproj`.
 - `Notifications`: the iPhone extension that decrypts notifications.
+- `Shared`: the request layout, buttons and sample data that both apps use.
 - `skills/sealwax`: tells AI agents how to use the CLI. Link it into `~/.claude/skills` and `~/.agents/skills`.
 - The Mac app keeps its history and a log in `~/Library/Application Support/Sealwax`. Neither ever holds a secret, but
   both hold the commands.

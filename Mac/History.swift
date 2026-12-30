@@ -33,6 +33,10 @@ final class History {
         }
     }
 
+    #if DEBUG
+    init(demo: [HistoryEntry]) { entries = demo }
+    #endif
+
     func add(_ entry: HistoryEntry) {
         entries.insert(entry, at: 0)
         if entries.count > Self.limit { entries.removeLast() }
@@ -53,38 +57,11 @@ enum AppendOnlyFile {
     }
 }
 
-struct HistoryView: View {
-    let history: History
-
-    var body: some View {
-        List(history.entries) { entry in
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: entry.symbol).foregroundStyle(entry.color)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(entry.secrets.map(\.name).joined(separator: ", ")).font(.headline)
-                        Spacer()
-                        Text(entry.date, format: .dateTime.day().month().hour().minute())
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(entry.command).font(.callout.monospaced()).lineLimit(3)
-                    Text("\(entry.summary) · \(entry.directory)").font(.footnote).foregroundStyle(.secondary)
-                }
-                .textSelection(.enabled)
-            }
-            .padding(.vertical, 4)
-        }
-        .overlay {
-            if history.entries.isEmpty { ContentUnavailableView("No requests yet", systemImage: "seal") }
-        }
-        .frame(minWidth: 480, minHeight: 320)
-    }
-}
-
 extension HistoryEntry {
     var summary: String {
         switch outcome {
-        case .ran: "Approved with \(device ?? "?"), exit \(exitCode ?? 0)"
+        case .ran where exitCode == 0: "Approved with \(device ?? "?")"
+        case .ran: "Approved with \(device ?? "?"), then the command failed (exit \(exitCode ?? 0))"
         case .denied: "Denied on \(device ?? "?")"
         case .expired: "Nobody answered"
         case .stopped: "Stopped before it finished"
