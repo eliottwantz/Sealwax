@@ -13,6 +13,9 @@ sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- ./scripts/release.sh -
 ```
 
 - The command reads the secret from its variable, here `$API_KEY`.
+- **Prefer `--stdin` when the tool can read a secret from standard input.** Other programs can read a running tool's
+  environment, but not its input. One secret can go there, exactly as stored, and others can still use `--secret`:
+  `sealwax run --stdin 'op://Sealwax/GitHub/token' -- gh auth login --with-token`
 - Repeat `--secret` for more secrets. One approval covers them all, so ask for everything in one run.
 - Quote the reference: item names can contain spaces.
 - Only the `Sealwax` vault works.
@@ -42,7 +45,7 @@ A request waits up to an hour. Run it in the background or with a timeout over a
 waiting for them. Don't start a second request for the same thing: each one notifies them. Stopping `sealwax` withdraws
 the request, or stops the command if it already runs.
 
-Commands get no input (stdin is empty), so use flags such as `--yes` where a tool would ask.
+Without `--stdin`, commands get no input, so use flags such as `--yes` where a tool would ask.
 
 ## Changing a script that calls `op read`
 
@@ -57,15 +60,6 @@ KEY=$(op read "op://Sealwax/Update key/password")
 
 # Run it
 sealwax run --secret 'UPDATE_KEY=op://Sealwax/Update key/password' -- ./release.sh
-```
-
-Other programs can read the environment of a running tool, unless the tool is part of macOS. So when the tool accepts a
-secret on standard input, prefer a `/bin/bash` script that takes it out of the environment first:
-
-```sh
-#!/bin/bash
-key="$UPDATE_KEY"; unset UPDATE_KEY
-printf %s "$key" | tool --key-file -
 ```
 
 A tool that needs a file can read the variable from a pipe, such as `tool --key-file <(printf %s "$UPDATE_KEY")` in

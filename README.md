@@ -10,6 +10,12 @@ sealwax run --secret 'API_KEY=op://Sealwax/Item/field' -- scripts/release.sh
 Repeat `--secret` to use several secrets with one approval. The command gets a small fixed environment, not the caller's.
 `--env NAME` or `--env NAME=value` adds a variable, and the approval shows it.
 
+For a tool that can read its secret from standard input, use `--stdin`. Other programs can't read it there:
+
+```
+sealwax run --stdin 'op://Sealwax/GitHub/token' -- gh auth login --with-token
+```
+
 ## Install
 
 You need an Apple silicon Mac with macOS 27, an iPhone with iOS 27 on the same Apple account, and 1Password.
@@ -77,9 +83,8 @@ Reading one from 1Password without approval would need a token that works withou
 Sealwax protects secrets from an agent that you don't fully trust, but not from everything that runs as you.
 
 - An approved command has its secret. It can disguise it in its output or send it elsewhere, and another program running as
-  you can read it from the command's environment while it runs. macOS prevents that only for its own programs. So for a
-  tool that can read its secret from standard input, use a `/bin/bash` script that takes the variable out of the environment
-  first, as [`appcast.sh`](.mise/lib/appcast.sh) does.
+  you can read it from the command's environment while it runs. macOS prevents that only for its own programs. `--stdin`
+  avoids that, though a debugger may still read the memory of a program that allows it.
 - The program, and files that its arguments or added variables name, are checked just before it starts. The request lists
   them under "Locked files". Not covered: folders, files that those load in turn (such as `~/.zshenv` for a zsh script), and
   names that a script puts together itself, such as with `cd` or `$VARIABLE`.

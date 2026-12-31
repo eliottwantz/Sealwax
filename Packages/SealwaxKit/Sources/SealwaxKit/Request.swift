@@ -25,14 +25,14 @@ public struct VaultItem: Codable, Sendable {
     }
 }
 
-/// One secret and the environment variable that carries it to the command.
+/// One secret, and how it gets to the command: in an environment variable, or on standard input when there is none.
 public struct SecretUse: Codable, Sendable, Hashable {
     static let vault = "op://Sealwax/"
-    public var variable: String
+    public var variable: String?
     /// The 1Password reference, such as `op://Sealwax/Item/field`.
     public var reference: String
 
-    public init(variable: String, reference: String) {
+    public init(variable: String?, reference: String) {
         self.variable = variable
         self.reference = reference
     }
@@ -48,12 +48,16 @@ public struct SecretUse: Codable, Sendable, Hashable {
         for secret in secrets {
             guard secret.reference.hasPrefix(vault), !secret.reference.unicodeScalars.contains(where: Visible.isHidden)
             else { throw SealwaxError.badReference(Visible.text(secret.reference)) }
-            guard isVariableName(secret.variable) else {
-                throw SealwaxError.badSecrets("Not a variable name: \(Visible.text(secret.variable))")
+            guard let variable = secret.variable else { continue }
+            guard isVariableName(variable) else {
+                throw SealwaxError.badSecrets("Not a variable name: \(Visible.text(variable))")
             }
-            guard !steersPrograms(secret.variable) else {
-                throw SealwaxError.badSecrets("\(secret.variable) has a meaning for other programs. Use another variable.")
+            guard !steersPrograms(variable) else {
+                throw SealwaxError.badSecrets("\(variable) has a meaning for other programs. Use another variable.")
             }
+        }
+        guard secrets.count(where: { $0.variable == nil }) <= 1 else {
+            throw SealwaxError.badSecrets("Only one secret can go to standard input.")
         }
         guard Set(secrets.map(\.variable)).count == secrets.count else {
             throw SealwaxError.badSecrets("Each secret needs its own variable.")

@@ -6,7 +6,7 @@ import SealwaxKit
 /// Made-up data for looking at every screen without iCloud, the keychain or a second device. Start with `-demo one`.
 /// It isn't in release builds.
 enum Demo: String {
-    case unpaired, pairing, confirm, connect, loading, empty, one, several, long, problem
+    case unpaired, pairing, confirm, connect, loading, empty, one, stdin, several, long, problem
 
     static let current = UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
     static let mac = P256.KeyAgreement.PrivateKey()
@@ -37,6 +37,7 @@ enum Demo: String {
         return switch self {
         case .unpaired, .pairing, .confirm, .connect, .loading, .empty, .problem: []
         case .one: [Self.request(one.0, one.1)]
+        case .stdin: [Self.request(["": "GitHub/token"], ["/usr/local/bin/gh", "auth", "login", "--with-token"])]
         case .several: [Self.request(two.0, two.1), Self.request(one.0, one.1)]
         case .long: [Self.request(long.0, long.1)]
         }
@@ -54,7 +55,7 @@ enum Demo: String {
         let out = try! OutgoingRequest(
             item: access,
             secrets: secrets.sorted { $0.key < $1.key }
-                .map { SecretUse(variable: $0.key, reference: "op://Sealwax/" + $0.value) },
+                .map { SecretUse(variable: $0.key.isEmpty ? nil : $0.key, reference: "op://Sealwax/" + $0.value) },
             command: command, directory: "/Users/me/Dev/Example",
             environment: secrets.count == 2 ? ["NODE_ENV": "production"] : [:],
             files: JSONDecoder().decode(

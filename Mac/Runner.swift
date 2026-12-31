@@ -1,7 +1,7 @@
 import Foundation
 import SealwaxKit
 
-/// Runs programs for Sealwax. Secrets go only into the child's environment.
+/// Runs programs for Sealwax. Secrets go only into the child's environment or its standard input.
 enum Runner {
     /// What every command gets. The caller's own variables could change what an approved command does, so they are
     /// dropped, and `--env` adds some back where the user can see them. System folders come first in the path, because
@@ -32,9 +32,9 @@ enum Runner {
         throw SealwaxError.commandNotFound(name)
     }
 
-    /// Blocks until the command ends.
+    /// Blocks until the command ends. `input` is all that the command can read on standard input.
     static func run(
-        _ command: [String], directory: String, environment: [String: String],
+        _ command: [String], directory: String, environment: [String: String], input: Data?,
         output: @escaping @Sendable (Data) -> Void, errorOutput: @escaping @Sendable (Data) -> Void,
         started: (Process) -> Void = { _ in }
     ) throws -> Int32 {
@@ -43,12 +43,24 @@ enum Runner {
         process.arguments = Array(command.dropFirst())
         process.currentDirectoryURL = URL(filePath: directory, directoryHint: .isDirectory)
         process.environment = environment
-        process.standardInput = FileHandle.nullDevice
+        let inputPipe = input.map { _ in Pipe() }
+        process.standardInput = inputPipe ?? FileHandle.nullDevice
         let pipes = [(Pipe(), output), (Pipe(), errorOutput)]
         process.standardOutput = pipes[0].0
         process.standardError = pipes[1].0
         try process.run()
         started(process)
+        if let input, let inputPipe {
+            // Closed here, so that writing ends when the command does, even if it never reads.
+            try? inputPipe.fileHandleForReading.close()
+            let writer = inputPipe.fileHandleForWriting
+            // A command that stops reading must not end the app with SIGPIPE.
+            _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async {
+                try? writer.write(contentsOf: input)
+                try? writer.close()
+            }
+        }
         let group = DispatchGroup()
         for (pipe, receive) in pipes {
             let reader = pipe.fileHandleForReading

@@ -1,11 +1,9 @@
 #!/bin/bash
-# Signs a DMG and writes the update list that installed copies read. Runs through `sealwax run`, which sets SPARKLE_KEY.
+# Signs a DMG and writes the update list that installed copies read. Runs through `sealwax run --stdin`, which gives it the key.
 # Usage: appcast.sh <generate_appcast> <DMG> <SHA-256 of the DMG> <release notes> <download URL prefix> <appcast to write>
 set -euo pipefail
-: "${SPARKLE_KEY:?Run this through sealwax}"
-# Out of the environment, where other programs could read it while the signing tool runs.
-key="$SPARKLE_KEY"
-unset SPARKLE_KEY
+key="$(cat)"
+[ -n "$key" ] || { echo "No key on standard input. Run this through sealwax." >&2; exit 1; }
 tool="$1" dmg="$2" hash="$3" notes="$4" prefix="$5" appcast="$6"
 # A copy that only this script knows about, checked after copying. The original could be replaced at any time.
 folder="$(mktemp -d)"

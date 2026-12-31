@@ -184,7 +184,7 @@ private struct SecretList: View {
 
     @ViewBuilder private func row(_ use: (secret: SecretUse, field: String)) -> some View {
         if !use.field.isEmpty { Text(use.field).foregroundStyle(.secondary) }
-        Text("$" + use.secret.variable).font(.footnote.monospaced()).foregroundStyle(Color("Variable"))
+        Text(use.secret.variable.map { "$" + $0 } ?? "standard input").font(.footnote.monospaced()).foregroundStyle(Color("Variable"))
             .typesettingLanguage(.noHyphens)
     }
 
@@ -228,9 +228,9 @@ private struct CommandText: View {
     /// Marks the variables that hold secrets, to show where they go.
     private func highlighted(_ line: Substring) -> AttributedString {
         var text = AttributedString(line)
-        let names = request.secrets.map { NSRegularExpression.escapedPattern(for: $0.variable) }.joined(separator: "|")
+        let names = request.secrets.compactMap(\.variable).map(NSRegularExpression.escapedPattern).joined(separator: "|")
         let plain = String(line)
-        guard let pattern = try? NSRegularExpression(pattern: "\\$?\\b(?:\(names))\\b|\\$\\{#?(?:\(names))\\b[^}]*\\}")
+        guard !names.isEmpty, let pattern = try? NSRegularExpression(pattern: "\\$?\\b(?:\(names))\\b|\\$\\{#?(?:\(names))\\b[^}]*\\}")
         else { return text }
         for match in pattern.matches(in: plain, range: NSRange(plain.startIndex..., in: plain)) {
             if let range = Range(match.range, in: text) { text[range].foregroundColor = Color("Variable") }

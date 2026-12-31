@@ -245,6 +245,15 @@ final class Folder {
     #expect(throws: SealwaxError.self) { try locked.check() }
 }
 
+@Test func oneSecretCanGoToStandardInput() throws {
+    let input = SecretUse(variable: nil, reference: "op://Sealwax/One/key"), other = SecretUse(variable: "TOKEN", reference: "op://Sealwax/Two/key")
+    try SecretUse.check([input, other])
+    try SecretUse.check(["A": "1"], besides: [input])
+    #expect(throws: SealwaxError.self) { try SecretUse.check([input, SecretUse(variable: nil, reference: "op://Sealwax/Two/key")]) }
+    #expect(throws: SealwaxError.self) { try SecretUse.check([SecretUse(variable: "", reference: "op://Sealwax/One/key")]) }
+    #expect(try JSONDecoder().decode([SecretUse].self, from: JSONEncoder().encode([input, other])) == [input, other])
+}
+
 @Test func aSecretCantSteerPrograms() throws {
     func check(_ name: String) throws { try SecretUse.check([SecretUse(variable: name, reference: "op://Sealwax/One/key")]) }
     for name in ["PATH", "HOME", "BASH_ENV", "GIT_SSH_COMMAND", "NODE_OPTIONS", "DYLD_INSERT_LIBRARIES", "xcrun_db"] {

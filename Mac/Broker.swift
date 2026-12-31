@@ -280,15 +280,16 @@ final class Broker {
         let work = Task.detached {
             var environment = Runner.baseEnvironment.merging(request.environment) { $1 }
             let secrets = try SecretReader.read(request.secrets.map(\.reference), token: token)
+            var input: Data?
             for (secret, value) in zip(request.secrets, secrets) {
-                environment[secret.variable] = String(decoding: value, as: UTF8.self)
+                if let variable = secret.variable { environment[variable] = String(decoding: value, as: UTF8.self) } else { input = value }
             }
             let output = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.output($0)) }
             let errors = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.errorOutput($0)) }
             // As late as possible. A change between this check and the start would still go unnoticed.
             try locked.check()
             let code = try Runner.run(
-                request.command, directory: request.directory, environment: environment, output: output.add,
+                request.command, directory: request.directory, environment: environment, input: input, output: output.add,
                 errorOutput: errors.add, started: child.set)
             output.finish()
             errors.finish()

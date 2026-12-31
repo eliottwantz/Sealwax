@@ -58,7 +58,7 @@ echo "Made $dmg"
 if [ "${usage_publish:-}" = true ]; then
   updates="$output/updates"
   mkdir "$updates"
-  sealwax run --secret 'SPARKLE_KEY=op://Sealwax/Sealwax update key/password' -- .mise/lib/appcast.sh \
+  sealwax run --stdin 'op://Sealwax/Sealwax update key/password' -- .mise/lib/appcast.sh \
     build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast "$dmg" \
     "$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)" "$usage_notes" \
     "https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/" "$updates/appcast.xml"

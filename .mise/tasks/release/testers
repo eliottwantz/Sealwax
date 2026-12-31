@@ -131,10 +131,10 @@ if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
       "sealwax", "run",
       "--secret", `ASC_KEY_ID=${keyItem}/keyid`,
       "--secret", `ASC_ISSUER_ID=${keyItem}/issuer_id`,
-      "--secret", `ASC_PRIVATE_KEY=${keyItem}/private_key`,
+      "--stdin", `${keyItem}/private_key`,
       // For jj.
       "--env", "PATH",
-      "--", ".mise/lib/asc-key-to-stdin.sh", process.execPath, import.meta.path, tag.name, "--key-on-stdin", "--notes", notes,
+      "--", process.execPath, import.meta.path, tag.name, "--key-on-stdin", "--notes", notes,
       ...(groupName ? ["--group", groupName] : []), ...(dryRun ? ["--dry-run"] : []),
     ],
     { stdio: ["inherit", "inherit", "inherit"] },
@@ -144,10 +144,11 @@ if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
 
 // MARK: App Store Connect API
 
-const [id = "", issuer = "", ...privateKey] = keyOnStdin
-  ? readFileSync(0, "utf8").split("\n")
-  : [process.env.ASC_KEY_ID, process.env.ASC_ISSUER_ID, process.env.ASC_PRIVATE_KEY];
-const key = { id: id.trim(), issuer: issuer.trim(), privateKey: privateKey.join("\n").trim() };
+const key = {
+  id: process.env.ASC_KEY_ID?.trim() ?? "",
+  issuer: process.env.ASC_ISSUER_ID?.trim() ?? "",
+  privateKey: (keyOnStdin ? readFileSync(0, "utf8") : process.env.ASC_PRIVATE_KEY)?.trim() ?? "",
+};
 
 function token(): string {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
