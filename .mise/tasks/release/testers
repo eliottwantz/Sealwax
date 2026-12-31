@@ -31,6 +31,7 @@ function option(name: string): string | undefined {
 const groupName = option("--group");
 const notesOption = option("--notes");
 const dryRun = args.includes("--dry-run");
+const keyOnStdin = args.includes("--key-on-stdin");
 const buildArgument = args.find((arg) => !arg.startsWith("--"));
 
 function fail(message: string): never {
@@ -121,7 +122,7 @@ Answer with the text only, nothing before or after it.`;
 
 // What to Test is written first, without the key, so that the approval comes last and covers only the API calls.
 let notes = notesOption;
-if (!process.env.ASC_PRIVATE_KEY) {
+if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
   if (!notes) console.log("Asking Claude to write What to Test…");
   notes ??= writeNotes("en-US");
   console.log(`What to Test for build ${tag.build}:\n${notes}\n`);
@@ -133,7 +134,7 @@ if (!process.env.ASC_PRIVATE_KEY) {
       "--secret", `ASC_PRIVATE_KEY=${keyItem}/private_key`,
       // For jj.
       "--env", "PATH",
-      "--", process.execPath, import.meta.path, String(tag.build), "--notes", notes,
+      "--", ".mise/lib/asc-key-to-stdin.sh", process.execPath, import.meta.path, String(tag.build), "--key-on-stdin", "--notes", notes,
       ...(groupName ? ["--group", groupName] : []), ...(dryRun ? ["--dry-run"] : []),
     ],
     { stdio: ["inherit", "inherit", "inherit"] },
@@ -143,11 +144,10 @@ if (!process.env.ASC_PRIVATE_KEY) {
 
 // MARK: App Store Connect API
 
-const key = {
-  id: process.env.ASC_KEY_ID?.trim() ?? "",
-  issuer: process.env.ASC_ISSUER_ID?.trim() ?? "",
-  privateKey: process.env.ASC_PRIVATE_KEY?.trim() ?? "",
-};
+const [id = "", issuer = "", ...privateKey] = keyOnStdin
+  ? readFileSync(0, "utf8").split("\n")
+  : [process.env.ASC_KEY_ID, process.env.ASC_ISSUER_ID, process.env.ASC_PRIVATE_KEY];
+const key = { id: id.trim(), issuer: issuer.trim(), privateKey: privateKey.join("\n").trim() };
 
 function token(): string {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");

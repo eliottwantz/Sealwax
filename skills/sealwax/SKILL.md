@@ -59,6 +59,15 @@ KEY=$(op read "op://Sealwax/Update key/password")
 sealwax run --secret 'UPDATE_KEY=op://Sealwax/Update key/password' -- ./release.sh
 ```
 
+Other programs can read the environment of a running tool, unless the tool is part of macOS. So when the tool accepts a
+secret on standard input, prefer a `/bin/bash` script that takes it out of the environment first:
+
+```sh
+#!/bin/bash
+key="$UPDATE_KEY"; unset UPDATE_KEY
+printf %s "$key" | tool --key-file -
+```
+
 A tool that needs a file can read the variable from a pipe, such as `tool --key-file <(printf %s "$UPDATE_KEY")` in
 bash. Don't write the secret to disk.
 

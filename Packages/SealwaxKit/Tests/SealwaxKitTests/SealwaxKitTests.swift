@@ -333,6 +333,22 @@ final class Folder {
     #expect(masked(wrapped, secret).split(separator: "\n").dropLast() == ["<secret>", "<secret>"])
 }
 
+@Test func aSecretInsideLongerBase64IsMasked() {
+    let secret = "made-up?secret>value~1"
+    for before in ["", "u", "us", "user:", "user1:"] {
+        for after in ["", "\n", "@h", "@host"] {
+            let encoded = Data((before + secret + after).utf8).base64EncodedString()
+            for text in [encoded, encoded.replacing("+", with: "-").replacing("/", with: "_")] {
+                var masker = Masker(secrets: [Data(secret.utf8)])
+                let output = String(decoding: masker.mask(Data(text.utf8)) + masker.finish(), as: UTF8.self)
+                #expect(output.contains("<secret>"))
+                // What stays is what surrounds the secret, and at most two characters at each end of it.
+                #expect(output.replacing("<secret>", with: "").count <= (before + after).utf8.count * 4 / 3 + 6)
+            }
+        }
+    }
+}
+
 @Test func everySecretIsMaskedEvenLineByLine() {
     let key = "-----BEGIN KEY-----\nabcdefghijkl\nmnopqrstuvwx\n-----END KEY-----"
     let secrets = [Data("alpha-secret".utf8), Data("alpha-secret-longer".utf8), Data(key.utf8)]

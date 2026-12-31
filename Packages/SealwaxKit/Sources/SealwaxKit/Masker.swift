@@ -28,6 +28,16 @@ public struct Masker: Sendable {
                     }
                 } }
             }
+            // Inside a longer Base64 text, such as a `user:password` header, the characters depend on where the secret
+            // starts in a group of three bytes. Those at its ends also hold bits of what is next to it, so they stay.
+            for offset in 0..<3 {
+                let encoded = (Data(count: offset) + trimmed).base64EncodedString().utf8
+                let first = offset == 0 ? 0 : offset + 1
+                let inner = encoded.prefix((offset + trimmed.count) * 8 / 6).dropFirst(first)
+                guard inner.count >= 8 else { continue }
+                let text = String(decoding: Array(inner), as: UTF8.self)
+                forms.formUnion([Data(text.utf8), Data(text.replacing("+", with: "-").replacing("/", with: "_").utf8)])
+            }
             forms.formUnion([secret, trimmed])
             if String(data: secret, encoding: .utf8) != nil {
                 let trimmed = String(decoding: trimmed, as: UTF8.self)
