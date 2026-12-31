@@ -1,3 +1,4 @@
+import CloudKit
 import CryptoKit
 import Foundation
 import Testing
@@ -424,6 +425,22 @@ final class Folder {
 #endif
 
 /// Shown notifications must be recognized, or they stay on the iPhone after an answer on the Mac.
+@Test func answersOutlastAnICloudStall() async throws {
+    var tries = 0
+    let result = try await Mailbox.persist(pause: .milliseconds(1)) {
+        tries += 1
+        if tries < 6 { throw CKError(.networkFailure) }
+        return "sent"
+    }
+    #expect(result == "sent" && tries == 6)
+    await #expect(throws: SealwaxError.unreachable) {
+        try await Mailbox.persist(for: .milliseconds(20), pause: .milliseconds(5)) { throw CKError(.networkUnavailable) }
+    }
+    tries = 0
+    await #expect(throws: CKError.self) { try await Mailbox.persist { tries += 1; throw CKError(.serverRecordChanged) } }
+    #expect(tries == 1)
+}
+
 @Test func notificationsNameTheirRequest() {
     let id = UUID()
     func push(_ name: String) -> [AnyHashable: Any] {

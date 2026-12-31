@@ -24,17 +24,38 @@ public struct Mailbox: Sendable {
     /// Someone is waiting. On some networks iCloud's connections go silent, and by default each would be given a whole
     /// minute, so this gives up early and tries again on what is then usually a working connection.
     private func quickly<T: Sendable>(
-        attempts: Int = 3, _ body: @Sendable (CKDatabase) async throws -> T
+        _ body: @Sendable (CKDatabase) async throws -> T
     ) async throws -> T {
-        let configuration = CKOperation.Configuration()
-        configuration.qualityOfService = .userInitiated
-        configuration.timeoutIntervalForRequest = 6
-        configuration.timeoutIntervalForResource = 12
-        for _ in 1..<attempts {
-            do { return try await database.configuredWith(configuration: configuration, body: body) }
+        func attempt(_ timeout: TimeInterval) async throws -> T {
+            let configuration = CKOperation.Configuration()
+            configuration.qualityOfService = .userInitiated
+            configuration.timeoutIntervalForRequest = timeout
+            configuration.timeoutIntervalForResource = 12
+            return try await database.configuredWith(configuration: configuration, body: body)
+        }
+        // The first is short, because a connection that was quiet for a while is the likeliest to be dead.
+        for timeout in [3.0, 6] {
+            do { return try await attempt(timeout) }
             catch let error as CKError where error.code == .networkFailure { try Task.checkCancellation() }
         }
-        return try await database.configuredWith(configuration: configuration, body: body)
+        return try await attempt(6)
+    }
+
+    /// Repeats something that must get through while iCloud can't be reached, for about `time`. Other errors end it.
+    public static func persist<T>(
+        for time: Duration = .seconds(60), pause: Duration = .seconds(1), _ body: () async throws -> T
+    ) async throws -> T {
+        let end = ContinuousClock.now + time
+        while true {
+            do { return try await body() } catch let error as CKError where isTemporary(error) {
+                guard ContinuousClock.now < end else { throw SealwaxError.unreachable }
+                try await Task.sleep(for: max(pause, .seconds(error.retryAfterSeconds ?? 0)))
+            }
+        }
+    }
+
+    private static func isTemporary(_ error: CKError) -> Bool {
+        [.networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited, .zoneBusy].contains(error.code)
     }
 
     func recordID(_ kind: Kind, _ id: UUID) -> CKRecord.ID {

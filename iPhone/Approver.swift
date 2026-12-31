@@ -118,21 +118,22 @@ final class Approver {
             // One Face ID check covers this approval only: the context is thrown away afterwards.
             let context = LAContext()
             defer { context.invalidate() }
+            // Asked while Face ID is on screen, so that a dead connection is replaced before the answer needs it.
+            async let stillWaiting = self.isStillWaiting(incoming.id)
             try await context.evaluateAccessControl(
                 EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
                 localizedReason: "Use \(incoming.request.summary) for: \(incoming.request.shortCommand)")
             let key = try EnclavePair(
                 p256: EnclaveKey(dataRepresentation: saved, authenticationContext: context), mlkem: .saved())
-            try await self.checkStillWaiting(incoming)
-            try await self.mailbox.put(incoming.approve(with: key), .answer, incoming.id)
+            let answer = try incoming.approve(with: key)
+            try await self.send(answer, to: incoming, if: stillWaiting)
         }
     }
 
     func deny(_ incoming: IncomingRequest) async {
         await answer(incoming, approved: false) {
             let inbox = try EnclavePair(p256: .background(named: SavedItem.inbox), mlkem: .saved())
-            try await self.checkStillWaiting(incoming)
-            try await self.mailbox.put(incoming.deny(with: inbox), .answer, incoming.id)
+            try await self.send(incoming.deny(with: inbox), to: incoming, if: self.isStillWaiting(incoming.id))
         }
     }
 
@@ -157,17 +158,35 @@ final class Approver {
     }
 
     /// The Mac removes a request as soon as either device has answered it.
-    private func checkStillWaiting(_ incoming: IncomingRequest) async throws {
-        guard try await mailbox.get(Sealed.self, .request, incoming.id) != nil else {
+    private func isStillWaiting(_ id: UUID) async throws -> Bool {
+        let mailbox = mailbox
+        return try await Mailbox.persist { try await mailbox.get(Sealed.self, .request, id) != nil }
+    }
+
+    /// Sends the same sealed answer until it arrives, because the user already said yes or no.
+    private func send(_ answer: Answer, to incoming: IncomingRequest, if stillWaiting: Bool) async throws {
+        guard stillWaiting else {
             requests.removeAll { $0.id == incoming.id }
             throw SealwaxError.alreadyHandled
         }
+        let mailbox = mailbox
+        try await Mailbox.persist { try await mailbox.put(answer, .answer, incoming.id) }
     }
 
     private func work(_ body: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
-        defer { busy = false }
+        // Gives an answer some time to go out after the user leaves the app.
+        var background = UIBackgroundTaskIdentifier.invalid
+        func endBackground() {
+            UIApplication.shared.endBackgroundTask(background)
+            background = .invalid
+        }
+        background = UIApplication.shared.beginBackgroundTask { endBackground() }
+        defer {
+            busy = false
+            endBackground()
+        }
         do {
             try await body()
         } catch let error as LAError where error.code == .userCancel {
