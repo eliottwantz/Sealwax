@@ -5,7 +5,7 @@ public typealias DevicePublicKey = P256.KeyAgreement.PublicKey
 
 /// What a box is for. It is mixed into the encryption, so a box made for one purpose never opens as another.
 public enum Purpose: String, Sendable {
-    case pairing, approval, denial, item
+    case pairing, approval, denial, item, recovery
     /// The number goes up when a device must not show a request that it doesn't fully understand.
     case request = "request-3"
 }

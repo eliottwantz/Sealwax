@@ -83,7 +83,7 @@ public struct PairedPhone: Codable, Sendable {
 }
 
 public enum SealwaxError: LocalizedError, Equatable {
-    case notAPairingCode, notPaired, notConnected, badReference(String), badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), commandNotFound(String), secretUnavailable(String), protocolError
+    case notAPairingCode, notPaired, notConnected, badReference(String), badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), badRecoveryKey, noSuchSecret(String), notLockedForThisDevice(String), commandNotFound(String), secretUnavailable(String), protocolError
 
     public var errorDescription: String? {
         switch self {
@@ -98,6 +98,9 @@ public enum SealwaxError: LocalizedError, Equatable {
         case .unreachable: "iCloud can't be reached, so your Mac didn't get your answer. Check your connection and try again."
         case .notAFile(let path): "Not run: \(path) is a pipe or a device, so its contents can't be checked."
         case .fileChanged(let path): "Not run: \(path) changed after the request."
+        case .badRecoveryKey: "This isn't the whole recovery key. Check it for a typing mistake."
+        case .noSuchSecret(let name): "There is no secret named \(name) in Sealwax."
+        case .notLockedForThisDevice(let name): "This device can't open \(name) yet. Open Sealwax on your other device to allow it."
         case .denied: "The request was denied."
         case .commandNotFound(let name): "Command not found: \(name)"
         case .secretUnavailable(let reason): "1Password didn't return the secret: \(reason)"
