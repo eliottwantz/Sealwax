@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 //MISE description="Write What to Test for a TestFlight build with Claude, and give the build to a group of testers"
 //
-// Usage: mise run release:testers [build] [--group <name>] [--notes <text>] [--dry-run]
-//   build     The build number. Defaults to the highest v<version>+<build> tag.
+// Usage: mise run release:testers [tag] [--group <name>] [--notes <text>] [--dry-run]
+//   tag       Such as v0.4.0+1. Defaults to the latest one.
 //   --group   The beta group to add the build to. An external one also needs Beta App Review, which this asks for.
 //             Without it, only What to Test is set.
 //   --notes   What to Test. By default, Claude writes it from the changes since the previous tag.
@@ -32,7 +32,7 @@ const groupName = option("--group");
 const notesOption = option("--notes");
 const dryRun = args.includes("--dry-run");
 const keyOnStdin = args.includes("--key-on-stdin");
-const buildArgument = args.find((arg) => !arg.startsWith("--"));
+const tagArgument = args.find((arg) => !arg.startsWith("--"));
 
 function fail(message: string): never {
   console.error(message);
@@ -52,13 +52,13 @@ const tags = jj("tag", "list", "-T", 'name ++ "\\n"', "glob:v*+*")
   .map((name) => name.match(/^v(.+)\+(\d+)$/))
   .filter((match) => match !== null)
   .map(([name, version, build]) => ({ name, version, build: Number(build) }))
-  .sort((a, b) => a.build - b.build);
+  .sort((a, b) => a.version.localeCompare(b.version, "en", { numeric: true }) || a.build - b.build);
 
-const tag = buildArgument
-  ? tags.find((tag) => tag.build === Number(buildArgument))
+const tag = tagArgument
+  ? tags.find((tag) => tag.name === tagArgument)
   : tags.at(-1);
-if (!tag) fail(buildArgument ? `No tag for build ${buildArgument}.` : "No release tag yet.");
-const previousTag = tags.filter((other) => other.build < tag.build).at(-1);
+if (!tag) fail(tagArgument ? `No tag ${tagArgument}.` : "No release tag yet.");
+const previousTag = tags[tags.indexOf(tag) - 1];
 
 // MARK: What to Test
 
@@ -125,7 +125,7 @@ let notes = notesOption;
 if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
   if (!notes) console.log("Asking Claude to write What to Test…");
   notes ??= writeNotes("en-US");
-  console.log(`What to Test for build ${tag.build}:\n${notes}\n`);
+  console.log(`What to Test for ${tag.version} (${tag.build}):\n${notes}\n`);
   const result = Bun.spawnSync(
     [
       "sealwax", "run",
@@ -134,7 +134,7 @@ if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
       "--secret", `ASC_PRIVATE_KEY=${keyItem}/private_key`,
       // For jj.
       "--env", "PATH",
-      "--", ".mise/lib/asc-key-to-stdin.sh", process.execPath, import.meta.path, String(tag.build), "--key-on-stdin", "--notes", notes,
+      "--", ".mise/lib/asc-key-to-stdin.sh", process.execPath, import.meta.path, tag.name, "--key-on-stdin", "--notes", notes,
       ...(groupName ? ["--group", groupName] : []), ...(dryRun ? ["--dry-run"] : []),
     ],
     { stdio: ["inherit", "inherit", "inherit"] },

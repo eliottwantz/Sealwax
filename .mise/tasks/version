@@ -16,5 +16,10 @@ if [[ ! "$new" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "Expected major, minor, patch or a version such as 1.2.0, not '$new'." >&2
   exit 1
 fi
+IFS=. read -r _ minor patch <<<"$new"
+if ((10#$minor > 99 || 10#$patch > 99)); then
+  echo "The second and third number can be at most 99, or the Mac updater would get the order wrong." >&2
+  exit 1
+fi
 sed -i '' -E "s/(\"MARKETING_VERSION\": \")[^\"]+/\1$new/" "$project"
 echo "$version -> $new"

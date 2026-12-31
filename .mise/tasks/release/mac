@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #MISE description="Build the Mac app from a release tag, have Apple notarize it and pack it in a DMG"
-#USAGE arg "[tag]" help="Such as v0.1.0+11. Defaults to the highest build"
+#USAGE arg "[tag]" help="Such as v0.1.0+11. Defaults to the latest one"
 #USAGE flag "--publish" help="Also put it in a GitHub release, which installed copies update to. Asks for the update key"
 #USAGE flag "--notes <notes>" default="Bug fixes and improvements." help="What the update window says is new"
 set -euo pipefail
 source .mise/lib/version.sh
 
-tag="${usage_tag:-$(jj tag list -T 'name ++ "\n"' "glob:v*+$last_build")}"
+tag="${usage_tag:-$last_tag}"
 [[ "$tag" =~ ^v([0-9.]+)\+([0-9]+)$ ]] || { echo "Not a release tag: '$tag'." >&2; exit 1; }
 version="${BASH_REMATCH[1]}" build="${BASH_REMATCH[2]}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "No tag $tag." >&2; exit 1; }
@@ -22,7 +22,7 @@ git archive "$tag" | tar -x -C "$output/source"
 echo "Archiving Sealwax $version ($build) from $tag"
 xcodebuild archive -quiet -project "$output/source/Sealwax.xcodeproj" -scheme Sealwax -configuration Release \
   -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax-tag -archivePath "$archive" \
-  -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$build"
+  -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$(mac_build "$version" "$build")"
 
 echo "Sending it to Apple to notarize"
 xcodebuild -exportArchive -quiet -archivePath "$archive" -exportPath "$output/upload" \
@@ -68,5 +68,5 @@ if [ "${usage_publish:-}" = true ]; then
   # --verify-tag: never make a tag here, because the tag must be the commit that was built.
   gh release create "$tag" "$dmg" "$updates/appcast.xml" --verify-tag --title "Sealwax $version ($build)" --notes "$usage_notes
 
-For Apple silicon Macs with macOS 27. Open the DMG and drag Sealwax to Applications. It goes with build $build of the iPhone app, so update both."
+For Apple silicon Macs with macOS 27. Open the DMG and drag Sealwax to Applications. It goes with $version ($build) of the iPhone app, so update both."
 fi

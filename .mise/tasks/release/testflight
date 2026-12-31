@@ -16,7 +16,7 @@ xcodebuild -exportArchive -archivePath "$archive" -exportPath "build/testflight/
 tag="v$version+$build"
 jj tag set "$tag" -r @-
 echo "Uploaded $version ($build) and tagged it $tag."
-# The next build number comes from the highest tag, so it has to reach GitHub too.
+# The next build number comes from the tags, so it has to reach GitHub too.
 if ! jj git push --tag "$tag"; then
   echo "The build is uploaded, but pushing $tag failed. Push it with: jj git push --tag $tag" >&2
   exit 1

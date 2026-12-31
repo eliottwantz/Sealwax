@@ -51,7 +51,15 @@ xcrun simctl launch --terminate-running-process "$usage_udid" com.develiott.Seal
 
 [tasks."archive:mac"]
 description = "Archive the Mac app"
-run = "xcodebuild archive -quiet -scheme Sealwax -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax -archivePath build/Sealwax.xcarchive -allowProvisioningUpdates"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+source .mise/lib/version.sh
+# Counts as the last released build of this version, so that the updater offers the next one.
+xcodebuild archive -quiet -scheme Sealwax -configuration Release -destination 'generic/platform=macOS' \
+  -derivedDataPath build/release-Sealwax -archivePath build/Sealwax.xcarchive -allowProvisioningUpdates \
+  CURRENT_PROJECT_VERSION="$(mac_build "$version" "$last_build")"
+'''
 
 [tasks."archive:iphone"]
 description = "Archive the iPhone app"

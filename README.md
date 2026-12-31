@@ -124,8 +124,9 @@ in `embedded.mobileprovision`.
 
 1. `mise run version minor` when the version changes (or `major`, `patch`, `1.2.0`), then commit.
 2. Push the commit, then run `mise run release:testflight`. It checks that the commit is on GitHub, runs the tests,
-   uploads the iPhone app, then tags the commit `v<version>+<build>` and pushes the tag. The build number is one more
-   than the highest tagged build.
+   uploads the iPhone app, then tags the commit `v<version>+<build>` and pushes the tag. Builds count from 1 for
+   every version. In the Mac app's `Info.plist` the version comes first, such as `400.1` for 0.4.0 (1), because the updater
+   compares only that number.
 3. Run `mise run release:testers`. Claude (Sonnet) writes What to Test from the changes since the previous tag, then
    Sealwax asks you to approve the App Store Connect key. `--group <name>` also gives the build to that group of testers,
    `--notes "<text>"` replaces the text, and `--dry-run` changes nothing.

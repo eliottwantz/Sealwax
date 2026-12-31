@@ -36,7 +36,9 @@ final class Updates: NSObject {
 
     static var version: String {
         let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?"))"
+        // For the updater, the build number starts with the version: 0.4.0 (1) is 400.1.
+        let build = (info?["CFBundleVersion"] as? String)?.split(separator: ".").last ?? "?"
+        return "\(info?["CFBundleShortVersionString"] ?? "?") (\(build))"
     }
 
     func check() { controller?.updater.checkForUpdates() }
