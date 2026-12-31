@@ -43,8 +43,11 @@ spctl --assess --type execute "$app"
 # Starts it without disturbing a running copy, because a signed app can still crash at launch.
 "$app/Contents/MacOS/Sealwax" --check-notifications >/dev/null
 # The helper must start, be accepted by the app, and still have the protections it was built with.
-"$app/Contents/MacOS/Sealwax" --check-helper | grep -q 'invalid service account token'
-codesign -d --verbose=2 "$app/Contents/Helpers/sealwax-secrets" 2>&1 | grep -q 'flags=.*restrict,runtime'
+# Read whole before searching: `grep -q` stops early, which fails the program that is still writing.
+answer="$("$app/Contents/MacOS/Sealwax" --check-helper)"
+grep -q 'invalid service account token' <<<"$answer"
+signature="$(codesign -d --verbose=2 "$app/Contents/Helpers/sealwax-secrets" 2>&1)"
+grep -q 'flags=.*restrict,runtime' <<<"$signature"
 
 ln -s /Applications "$output/dmg/Applications"
 dmg="$output/Sealwax-$version-$build.dmg"
