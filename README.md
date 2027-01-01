@@ -44,6 +44,8 @@ This is an early version. AI reviewers have looked for ways around it, but no hu
 - The only way out is a proxy inside Sealwax. It passes on encrypted connections to the sites you approved, without
   opening them.
 - The caller gets the command's output with the secret hidden, and the listed results, unless one contains the secret.
+- Turning the sealed room off removes the service. The hidden user stays, because macOS doesn't let apps delete users. It
+  can't log in and owns nothing.
 - `--outside` runs a command as you, with all of the Mac. That's refused unless you allowed it for that secret in Sealwax.
 
 ## Encryption

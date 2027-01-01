@@ -32,12 +32,6 @@ struct HiddenUser {
         return made
     }
 
-    func remove() throws {
-        try stopAll()
-        try Self.dscl(["-delete", "/Users/" + RoomLink.userName])
-        try Self.dscl(["-delete", "/Groups/" + RoomLink.userName])
-    }
-
     private static func dscl(_ arguments: [String]) throws {
         let process = Process(), output = Pipe()
         process.executableURL = URL(filePath: "/usr/bin/dscl")

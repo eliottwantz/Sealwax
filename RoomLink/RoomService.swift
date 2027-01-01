@@ -22,7 +22,7 @@ import Foundation
     /// Empties the room. The end of the connection does too.
     func finish(reply: @escaping @Sendable (String?) -> Void)
     /// For when the user turns the room off.
-    func removeUser(reply: @escaping @Sendable (String?) -> Void)
+    func cleanUp(reply: @escaping @Sendable (String?) -> Void)
 }
 
 enum RoomLink {

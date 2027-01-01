@@ -38,12 +38,12 @@ final class SealedRoom {
         if state == .needsApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
-    /// Also removes the hidden user.
+    /// The hidden user stays, because macOS lets no service delete a user. It can't log in, and nothing is left that runs as it.
     func turnOff() async {
         do {
             let connection = RoomConnection()
             defer { connection.close() }
-            try await connection.removeUser()
+            try await connection.cleanUp()
             try await service.unregister()
             problem = nil
         } catch { problem = error.localizedDescription }
@@ -214,7 +214,7 @@ final class RoomConnection: @unchecked Sendable {
     }
 
     func finish() async throws { try await call { room, end in room.finish { end(Self.answer((), $0)) } } }
-    func removeUser() async throws { try await call { room, end in room.removeUser { end(Self.answer((), $0)) } } }
+    func cleanUp() async throws { try await call { room, end in room.cleanUp { end(Self.answer((), $0)) } } }
 
     func run(
         _ command: [String], variables: [String: String], proxyPort: Int, input: Data?,

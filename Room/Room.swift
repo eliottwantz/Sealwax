@@ -288,12 +288,12 @@ final class Session: NSObject, RoomService, @unchecked Sendable {
         }
     }
 
-    func removeUser(reply: @escaping @Sendable (String?) -> Void) {
+    func cleanUp(reply: @escaping @Sendable (String?) -> Void) {
         guard room.claim(self) else { return reply("busy") }
         step({ (_: Bool?, problem) in reply(problem) }) { session in
             defer { session.room.release(session) }
             try session.room.empty()
-            try HiddenUser.find()?.remove()
+            try HiddenUser.find()?.stopAll()
             try OwnCopy.remove()
             return true
         }
