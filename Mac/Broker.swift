@@ -24,7 +24,7 @@ final class Broker {
 
     private let mailbox = Mailbox()
     private var identity: EnclaveKey?
-    private var pairing = false
+    private var setup: Task<Void, Never>?
     /// Which device answered each running request.
     private var deciders: [UUID: String] = [:]
     private var askedPhone: Set<UUID> = []
@@ -87,11 +87,28 @@ final class Broker {
 
     // MARK: Setup
 
+    /// One step of pairing at a time. A new one ends the one before it.
+    private func setUp(_ body: @escaping () async throws -> Void) async {
+        setup?.cancel()
+        await setup?.value
+        let task = Task {
+            do { try await body() } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+        setup = task
+        await task.value
+    }
+
+    func cancelPairing() {
+        setup?.cancel()
+        problem = nil
+        Log.write("pairing cancelled")
+    }
+
     func pair() async {
-        guard let identity, !pairing else { return }
-        pairing = true
-        defer { pairing = false }
-        do {
+        guard let identity else { return }
+        await setUp { [self] in
             // A new iCloud container takes a while to become reachable.
             while true {
                 do { try await mailbox.prepare(); break } catch {
@@ -115,13 +132,19 @@ final class Broker {
                 if let box = try await mailbox.get(Sealed.self, .pairing, offer.id) {
                     let phone = try PairedPhone.open(box, offer: offer, macKey: identity)
                     try? await mailbox.delete(.pairing, offer.id)
+                    self.offer = nil
                     candidate = (phone, phone.confirmation(with: identity.publicKey), offer)
-                    return
+                    defer { if candidate?.offer.id == offer.id { candidate = nil } }
+                    // Until the user answers, which cancels this.
+                    while true {
+                        try await mailbox.checkPairingCancelled(offer.id)
+                        try await Task.sleep(for: .seconds(2))
+                    }
                 }
                 try await Task.sleep(for: .seconds(2))
             }
             problem = "The pairing code expired."
-        } catch { problem = error.localizedDescription }
+        }
     }
 
     /// Whether the iPhone that answered has a vault that this Mac's would replace.
@@ -134,19 +157,24 @@ final class Broker {
         guard matches else {
             problem = "That wasn't your iPhone, so it wasn't paired. Show a new code and scan it again."
             Log.write("pairing refused")
+            setup?.cancel()
+            try? await mailbox.cancelPairing(offer.id)
             return
         }
         guard vault != nil || phone.vaultID != nil else {
             problem = "That iPhone has no vault."
+            setup?.cancel()
+            try? await mailbox.cancelPairing(offer.id)
             return
         }
-        do {
+        joining = vault == nil
+        defer { joining = false }
+        await setUp { [self] in
+            try await mailbox.checkPairingCancelled(offer.id)
             let mlkem = try EnclaveMLKEM.saved()
             let box = try Welcome(vault: vault, mlkemKey: mlkem.publicKey).sealed(for: offer, from: identity, to: phone)
             try await Mailbox.persist { [mailbox] in try await mailbox.put(box, .welcome, offer.id) }
             if vault == nil {
-                joining = true
-                defer { joining = false }
                 try store.join(try await grant(for: offer, from: phone, macKey: EnclavePair(p256: identity, mlkem: mlkem)), key: makeTouchIDKey())
             }
             try KeychainStore.write(JSONEncoder().encode(phone), SavedItem.phone)
@@ -156,13 +184,21 @@ final class Broker {
             Log.write("paired")
             // Otherwise the iPhone would be paired and still unable to approve.
             if phoneNeedsUnlock { await unlockForPhone() }
-        } catch { problem = error.localizedDescription }
+            // A vault from the iPhone opens here only after Face ID there.
+            let end = Date.now + 90, phoneKey = try phone.approval
+            while joining, Date.now < end {
+                try? await store.sync()
+                if vault?.missingLocks(openedBy: phoneKey).isEmpty == true { break }
+                try await Task.sleep(for: .seconds(2))
+            }
+        }
     }
 
     /// The vault of the iPhone, which sends it as soon as it has the Mac's answer.
     private func grant(for offer: PairingOffer, from phone: PairedPhone, macKey: EnclavePair) async throws -> Vault {
         let end = Date.now + 120
         while Date.now < end {
+            try await mailbox.checkPairingCancelled(offer.id)
             if let box = try? await mailbox.get(Sealed.self, .grant, offer.id) {
                 try? await mailbox.delete(.grant, offer.id)
                 return try Welcome.openGrant(box, offer: offer, macKey: macKey, phone: phone)

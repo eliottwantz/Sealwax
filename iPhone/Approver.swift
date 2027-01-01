@@ -79,7 +79,12 @@ final class Approver {
             self.pairingCode = phone.confirmation(with: macKey)
         }
         guard let pairing else { return }
-        do { try await pairing.value } catch is CancellationError {} catch { failure = error.localizedDescription }
+        do { try await pairing.value } catch {
+            if pairing.isCancelled {
+                // The Mac is waiting for this iPhone.
+                if let id = try? PairingOffer(text: text).id { Task { try? await Mailbox.persist { [mailbox] in try await mailbox.cancelPairing(id) } } }
+            } else { failure = error.localizedDescription }
+        }
         self.pairing = nil
         pairingCode = nil
         if givesVault {
@@ -109,8 +114,12 @@ final class Approver {
             try Task.checkCancellation()
             guard Date.now < end else { throw SealwaxError.expired }
             try await Task.sleep(for: .seconds(2))
+            try await mailbox.checkPairingCancelled(offer.id)
             box = try? await mailbox.get(Sealed.self, .welcome, offer.id)
         }
+        // From here on it's too late to cancel, because the Mac takes this iPhone as paired.
+        try Task.checkCancellation()
+        pairingCode = nil
         let welcome = try Welcome.open(box!, offer: offer, inboxKey: inbox, channel: phone.channel)
         if welcome.vault == nil {
             guard let vault = store.vault else { throw SealwaxError.notConnected }

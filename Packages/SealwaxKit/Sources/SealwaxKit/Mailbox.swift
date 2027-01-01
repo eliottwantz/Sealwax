@@ -3,7 +3,7 @@ import Foundation
 
 /// Carries sealed messages between the devices through the user's private iCloud database.
 public struct Mailbox: Sendable {
-    public enum Kind: String, Sendable { case pairing, welcome, grant, request, answer }
+    public enum Kind: String, Sendable { case pairing, welcome, grant, cancelled, request, answer }
 
     public static let shownRequestKey = "sealwax-request"
     static let recordType = "Message"
@@ -95,6 +95,15 @@ public struct Mailbox: Sendable {
         let recordID = recordID(kind, id)
         do { _ = try await quickly { try await $0.deleteRecord(withID: recordID) } }
         catch let error as CKError where error.code == .unknownItem {}
+    }
+
+    /// Tells the other device that this pairing won't happen. It's only a hint, and holds nothing worth protecting.
+    public func cancelPairing(_ id: UUID) async throws { try await put([id], .cancelled, id) }
+
+    public func checkPairingCancelled(_ id: UUID) async throws {
+        guard let found = try? await get([UUID].self, .cancelled, id), found == [id] else { return }
+        try? await delete(.cancelled, id)
+        throw SealwaxError.pairingCancelled
     }
 
     /// Tells the phone that it isn't needed for this request anymore. The marker counts as a request in iCloud, so it

@@ -136,11 +136,12 @@ public struct Welcome: Codable, Sendable {
 }
 
 public enum SealwaxError: LocalizedError, Equatable {
-    case notAPairingCode, notPaired, notConnected, badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), badRecoveryKey, otherVault, oldSecret(String), noCloudVault, noSuchSecret(String), notLockedForThisDevice(String), commandNotFound(String), protocolError
+    case notAPairingCode, pairingCancelled, notPaired, notConnected, badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), badRecoveryKey, otherVault, oldSecret(String), noCloudVault, noSuchSecret(String), notLockedForThisDevice(String), commandNotFound(String), protocolError
 
     public var errorDescription: String? {
         switch self {
         case .notAPairingCode: "This isn't a Sealwax pairing code."
+        case .pairingCancelled: "Pairing was cancelled on your other device."
         case .notPaired: "No iPhone is paired yet."
         case .notConnected: "Sealwax isn't set up yet. Open it to create a vault."
         case .badSecrets(let reason): reason

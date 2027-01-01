@@ -15,9 +15,12 @@ struct MainView: View {
         Group {
             if let offer = broker.offer, let code = QRCode.image(offer) {
                 SetupPage(title: "Pair your iPhone", text: "Open Sealwax on your iPhone and scan this code.", problem: problem) {
-                    Image(nsImage: code).interpolation(.none).resizable().frame(width: 240, height: 240)
-                        .padding(14).background(.white, in: .rect(cornerRadius: 20))
-                        .accessibilityLabel("Pairing code")
+                    VStack(spacing: 18) {
+                        Image(nsImage: code).interpolation(.none).resizable().frame(width: 240, height: 240)
+                            .padding(14).background(.white, in: .rect(cornerRadius: 20))
+                            .accessibilityLabel("Pairing code")
+                        Button("Cancel") { broker.cancelPairing() }.buttonStyle(.link)
+                    }
                 }
             } else if let candidate = broker.candidate {
                 SetupPage(
@@ -35,7 +38,12 @@ struct MainView: View {
                     }
                 }
             } else if broker.joining {
-                SetupPage(title: "Getting your vault", text: "Keep Sealwax open on your iPhone.", problem: problem) { ProgressView() }
+                SetupPage(title: "Getting your vault", text: "Keep Sealwax open on your iPhone, and approve there with Face ID.", problem: problem) {
+                    VStack(spacing: 18) {
+                        ProgressView()
+                        Button("Cancel") { broker.cancelPairing() }.buttonStyle(.link)
+                    }
+                }
             } else if broker.vault == nil {
                 VaultSetup(broker: broker, problem: problem)
             } else if broker.phone != nil || skipsPhone {
