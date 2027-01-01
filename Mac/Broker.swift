@@ -366,6 +366,9 @@ final class Broker {
             let names = plan.missing.map(Visible.argument).joined(separator: ", ")
             try connection.send(RunEvent.status("\(names) won't be in the sealed room. If the command reads it, stop this and add --file with its path from this folder."))
         }
+        if let name = outgoing.request.exposed.first {
+            try connection.send(RunEvent.status("if $\(name) becomes an argument of a program, every program on this Mac can read it. Use --stdin, or a file that the command writes in $HOME."))
+        }
         checks[outgoing.request.id] = { try plan.check() }
         defer { checks[outgoing.request.id] = nil }
         return try await use(outgoing, connection) { try await self.room.run(outgoing.request, plan, secrets: $0, connection) }

@@ -12,6 +12,10 @@ enum Sandbox {
             (deny mach-lookup (global-name-prefix "") (local-name-prefix "") (xpc-service-name-prefix ""))
             (deny ipc-posix* (ipc-posix-name-prefix ""))
             (deny network-outbound (path-prefix "/"))
+            ; For crash dumps. Everyone can see the names there.
+            (deny file-write-create (prefix "/cores/"))
+            ; Their numbers stay after the command, for everyone to see.
+            (deny syscall-unix (syscall-number SYS_shmget SYS_msgget SYS_semget))
             (deny appleevent-send)
 
             (allow process-fork)
@@ -35,14 +39,14 @@ enum Sandbox {
             (allow file-read* file-write-data file-ioctl (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty"))
             ; What the command has open already, by name.
             (allow file-read* file-write-data (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))
-            ; bash keeps the text of `<<EOF` there. The service deletes what is left.
-            (allow file-read* file-write* (regex #"^/private/tmp/sh-thd"))
-            (allow file-write-data (literal "/private/tmp"))
+            ; bash keeps the text of `<<EOF` in the current folder when it can't use /tmp, where others could take it.
+            (allow file-read* file-write*
+              (require-all (vnode-type REGULAR-FILE) (regex #"^/private/var/db/[A-Za-z.]+/project/sh-thd-[0-9]+$")))
             ; These could keep the service from deleting a file.
             (deny file-write-flags file-write-acl file-write-setugid (subpath "/"))
 
             (allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
-            (allow network-outbound (remote ip "localhost:\(proxyPort)"))
+            (allow network-outbound (remote tcp4 "localhost:\(proxyPort)"))
             """
     }
 }

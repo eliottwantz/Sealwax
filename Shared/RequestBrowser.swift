@@ -85,7 +85,15 @@ private struct RequestPage: View {
                         Block(signing.files.count == 1 ? "File" : "\(signing.files.count) files") { SignedFileList(files: signing.files) }
                     } else {
                         Block("Secrets") { SecretList(secrets: request.secrets) }
-                        if request.isOutside { OutsideWarning() }
+                        if request.isOutside {
+                            Warning(
+                                title: "Outside the sealed room",
+                                text: "This command can copy the secret and send it anywhere. Approve only if you trust everything it runs.")
+                        } else if !request.exposed.isEmpty {
+                            Warning(
+                                title: "Other programs may see the secret",
+                                text: "This command may pass it on where every program on the Mac can read it for a moment.")
+                        }
                         Block(lineCount > 1 ? "Command, \(lineCount) lines" : "Command") { CommandText(request: request) }
                         if let room = request.room { Block("In the sealed room, it can reach only") { RoomList(room: room) } }
                     }
@@ -195,12 +203,14 @@ private struct SecretList: View {
     }
 }
 
-private struct OutsideWarning: View {
+private struct Warning: View {
+    let title: LocalizedStringKey, text: LocalizedStringKey
+
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Outside the sealed room").font(.headline)
-                Text("This command can copy the secret and send it anywhere. Approve only if you trust everything it runs.").font(.subheadline)
+                Text(title).font(.headline)
+                Text(text).font(.subheadline)
             }
         } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
         .frame(maxWidth: .infinity, alignment: .leading).padding(Metrics.inset)
@@ -227,7 +237,7 @@ private struct RoomList: View {
 
     private func detail(_ item: RoomItem) -> String {
         let size = Int64(item.size).formatted(.byteCount(style: .file))
-        if item.isTool { return "Program, \(size)" }
+        if item.isTool { return item.name.map { "Program, used as \(Visible.text($0)), \(size)" } ?? "Program, \(size)" }
         return item.fileCount.map { "\($0) files, \(size)" } ?? size
     }
 

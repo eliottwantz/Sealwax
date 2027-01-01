@@ -11,15 +11,17 @@ let usage = """
     SECRET is a name from the vault in Sealwax. One approval covers all the secrets, once. Secrets are hidden in the command's output.
     No sealwax command shows a secret.
 
-    --stdin gives the command one secret on its standard input instead, where other programs can't read it. Prefer it for
-    tools that can take a secret that way, such as `gh auth login --with-token`.
+    --stdin gives the command one secret on its standard input instead. Prefer it for tools that can take a secret that way,
+    such as `gh auth login --with-token`. Never make a secret an argument of a program, as in curl -H "Bearer $TOKEN": macOS
+    shows arguments to every program. Write a file in $HOME instead, or use the tool's own variable.
 
     The command runs in a sealed room, where it finds only macOS's own programs and what you list:
       --file PATH    a file or folder of the current folder, copied in under the same path. The copy can't be changed.
       --result PATH  a file that the command makes, put back into the current folder. With a slash at the end, a folder.
                      Use a folder if the tool writes to another name first. A result with a secret in it isn't put back.
       --tool NAME    another program that the command starts. The command's own program is copied in by itself.
-      --site HOST    a website that it may reach, such as api.example.com or example.com:8443. Only HTTPS through a proxy.
+      --site HOST    a website that it may reach, such as api.example.com or example.com:8443. Only HTTPS through a proxy,
+                     and nothing on this Mac or its own network.
     The approval shows the whole list. Use paths from the current folder, which the room has too. $HOME there is empty
     and writable. If something is missing, the command fails as if it didn't exist, and blocked sites are named.
 

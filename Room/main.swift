@@ -11,6 +11,7 @@ guard getuid() == 0 else {
 }
 
 let room = Room()
+let reports = CrashReports()
 let listener = NSXPCListener(machServiceName: RoomLink.serviceID)
 listener.setConnectionCodeSigningRequirement(RoomLink.requirement(RoomLink.appID))
 listener.delegate = room

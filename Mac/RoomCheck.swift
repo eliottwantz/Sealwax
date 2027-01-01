@@ -171,6 +171,57 @@ enum RoomCheck {
             check("closed: " + name, r.text.isEmpty && r.problem == nil, r)
         }
 
+        // Ways out that reviews found
+        r = await bash("touch /cores/room-check; echo x > /private/tmp/sh-thd-1; mkdir /private/tmp/sh-thdx; echo done")
+        let left0 = await outside("ls /cores /private/tmp | grep -E 'room-check|sh-thd-1$|sh-thdx'")
+        check("closed: folders that everyone can list", r.text.hasSuffix("done") && left0.isEmpty, left0)
+        r = await bash("python3 -c \"import ctypes; l=ctypes.CDLL(None); print(l.shmget(77,4096,0o1666), l.msgget(77,0o1666), l.semget(77,1,0o1666))\"; echo done")
+        check("closed: numbers that stay", r.lines.last == "done" && !r.text.contains(/^\d/), r)
+        r = await bash("mkdir out/$T", variable: "T", results: ["out/"])
+        r = await bash("echo fine > out2/$T", variable: "T", results: ["out2/"])
+        check("a result named after the secret is refused, and not repeated", r.problem?.contains("secret") == true && !r.problem!.contains(secret) && read("out2/" + secret) == nil, r)
+        r = await bash("ln -s x out3/$T", variable: "T", results: ["out3/"])
+        check("the secret is hidden in an error", r.problem != nil && !r.problem!.contains(secret), r)
+        r = await bash("curl -sm 5 https://$T.com; curl -sm 5 https://$T", variable: "T", sites: ["example.com"])
+        check("the secret is hidden in a blocked name", r.notes.contains("blocked") && !r.notes.contains(secret), r)
+        r = await bash("curl -sSm 8 --connect-to www.cloudflare.com:443:example.com:443 -o /dev/null https://www.cloudflare.com && echo reached; echo done", sites: ["example.com"])
+        check("closed: another site at the same address", r.lines.last == "done" && !r.text.contains("reached") && r.notes.contains("cloudflare"), r)
+        r = await bash("curl -sSm 8 -o /dev/null https://localtest.me && echo reached; echo done", sites: ["localtest.me"])
+        check("closed: a name for this Mac", !r.text.contains("reached") && r.notes.contains("localtest.me leads to"), r)
+        let locked = """
+            import ctypes, os
+            l = ctypes.CDLL(None, use_errno=True)
+            for f in (l.filesec_init, l.acl_from_text): f.restype = ctypes.c_void_p
+            a = ctypes.c_void_p(l.acl_from_text(b"!#acl 1\\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete,delete_child\\n"))
+            s = ctypes.c_void_p(l.filesec_init())
+            l.filesec_set_property(s, 5, ctypes.byref(a))
+            print("locked", l.mkdirx_np(os.environ["HOME"].encode() + b"/locked", s), bool(a))
+            """
+        r = await bash("python3 - <<'X'\n\(locked)\nX\ntouch $HOME/locked/f; cd $HOME; n=$(printf 'd%.0s' {1..200}); for i in {1..60}; do mkdir $n && cd $n || break; done 2>/dev/null; echo done")
+        print("      \(r.lines.first ?? "")")
+        check("very deep folders", r.lines.last == "done", r)
+        r = await bash("echo next", files: ["in.txt"])
+        check("the next command still gets a room after that", r.text == "next", r)
+        // The user's own crash shows that macOS makes them, and that this would find one.
+        let find = "cd /Library/Logs/DiagnosticReports && grep -lE '\"userID\" ?: ?'$(id -u \(user))'\\b' *.ips"
+        let old = await outside(find)
+        async let crashing = bash("python3 -c 'import os; os.abort()'; sleep 7; echo done")
+        async let own = outside("/Library/Developer/CommandLineTools/usr/bin/python3 -c 'import os; os.abort()'; sleep 6; find ~/Library/Logs/DiagnosticReports -name '*ython*.ips' -mtime -20s")
+        // Every look counts as one chance for another program.
+        let seen0 = await outside("for i in {1..70}; do \(find); sleep .1; done | sort | uniq -c")
+        r = await crashing
+        let ownReport = await own, after = await outside("sleep 3; " + find)
+        check("a crash report is deleted", r.text.hasSuffix("done") && old.isEmpty && after.isEmpty && ownReport.contains(".ips"), "\(r) old: \(old) after: \(after) own: \(ownReport)")
+        print("      a report was there for this many looks of 0.1 s: \(seen0.isEmpty ? "0" : seen0)")
+        // The service must not start what is in the app, because the user's programs can change that.
+        let helpers = Bundle.main.bundleURL.appending(path: "Contents/Helpers"), helper = helpers.appending(path: "sealwax-room").path(percentEncoded: false)
+        _ = await outside("mv '\(helper)' '\(helper).real' && cp /usr/bin/true '\(helper)'")
+        r = await bash("echo ran")
+        _ = await outside("mv -f '\(helper).real' '\(helper)'")
+        check("a changed service is never started", r.problem?.contains("changed or updated") == true, r)
+        r = await bash("echo ran")
+        check("it works again with the real one", r.text == "ran", r)
+
         // Services of macOS that would take a secret along
         let mark = "room-check-" + UUID().uuidString
         let logged = "sleep 1; log show --last 1m --predicate 'process == \"logger\" AND eventMessage CONTAINS \"\(mark)\"' --style compact | grep -c "
@@ -232,7 +283,9 @@ enum RoomCheck {
             check("a Go program (gh) reaches its website", r.text.contains("Bad credentials"), r)
         }
         start = .now
-        for _ in 0..<5 { _ = await bash("true") }
+        for _ in 0..<5 {
+            _ = await bash("true")
+        }
         print("      an empty command takes \(Int(-start.timeIntervalSinceNow * 200)) ms")
         let rest = await outside("ls -d \(RoomLink.folder) 2>&1")
         check("nothing stays behind", rest.contains("No such file"), rest)

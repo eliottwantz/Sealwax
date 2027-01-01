@@ -75,6 +75,19 @@ final class SealedRoom {
     nonisolated private static func run(
         _ request: AccessRequest, _ plan: RoomPlan, _ secrets: [String: Data], _ connection: Connection, in room: RoomConnection
     ) async throws -> Int32 {
+        let values = Array(secrets.values)
+        // The command chooses names that are in these, so a secret could be too.
+        func tell(_ text: String) { try? connection.send(RunEvent.status(Visible.text(Masker.hide(values, in: text)))) }
+        do { return try await steps(request, plan, secrets, connection, in: room, tell) } catch {
+            let text = error.localizedDescription, hidden = Masker.hide(values, in: text)
+            throw hidden == text ? error : SealwaxError.badSecrets(hidden)
+        }
+    }
+
+    nonisolated private static func steps(
+        _ request: AccessRequest, _ plan: RoomPlan, _ secrets: [String: Data], _ connection: Connection, in room: RoomConnection,
+        _ tell: (String) -> Void
+    ) async throws -> Int32 {
         try await room.prepare()
         for entry in plan.entries {
             guard let file = FileHandle(forReadingAtPath: entry.source), try await room.takeIn(file, entry.path, isTool: entry.isTool) == entry.hash
@@ -100,11 +113,12 @@ final class SealedRoom {
         output.finish()
         errors.finish()
         Log.write("ran \(request.id) in the sealed room exit=\(code) locked=\(Log.locked)")
-        func tell(_ text: String) { try? connection.send(RunEvent.status(text)) }
         let refused = gate.refusedSites
         if !refused.isEmpty {
             tell("the sealed room blocked \(refused.joined(separator: ", ")). If the command needs it, add --site and ask again.")
         }
+        let local = gate.localSites
+        if !local.isEmpty { tell("\(local.joined(separator: ", ")) leads to this Mac or its own network, which the sealed room can't reach.") }
         if code == 127 { tell("the command didn't find a program. Add --tool for each one that isn't part of macOS.") }
         try Task.checkCancellation()
 
@@ -118,7 +132,7 @@ final class SealedRoom {
                 }
             } else if let file = try await room.result(result.path) {
                 try files.add(file, as: result.path)
-            } else if code == 0 { tell("the command didn't make \(Visible.text(result.path))") }
+            } else if code == 0 { tell("the command didn't make \(result.path)") }
         }
         try files.commit()
         try await room.finish()

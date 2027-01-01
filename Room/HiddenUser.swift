@@ -22,9 +22,11 @@ struct HiddenUser {
         }
         let group = "/Groups/" + RoomLink.userName, user = "/Users/" + RoomLink.userName
         for values in [
-            [group], [group, "PrimaryGroupID", "\(id)"], [group, "Password", "*"], [user], [user, "UniqueID", "\(id)"],
-            [user, "PrimaryGroupID", "\(id)"], [user, "RealName", RoomLink.userName], [user, "NFSHomeDirectory", "/var/empty"],
-            [user, "UserShell", "/usr/bin/false"], [user, "Password", "*"], [user, "IsHidden", "1"],
+            [group], [group, "PrimaryGroupID", "\(id)"], [group, "Password", "*"], [user], [user, "RealName", RoomLink.userName],
+            [user, "NFSHomeDirectory", "/var/empty"], [user, "UserShell", "/usr/bin/false"], [user, "Password", "*"],
+            [user, "IsHidden", "1"], [user, "PrimaryGroupID", "\(id)"],
+            // Last, because it's no account without this. If making it stops before, the next try goes on.
+            [user, "UniqueID", "\(id)"],
         ] { try dscl(["-create"] + values) }
         guard let made = try find() else { throw RoomError("macOS didn't make the hidden user") }
         return made

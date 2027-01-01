@@ -128,4 +128,68 @@ private final class Project {
     }
     #expect(throws: (any Error).self) { try p.plan(["true"], results: ["away/x"]) }
 }
+
+@Test func aLinkIsNotTakenAsAFile() throws {
+    let p = try Project()
+    try FileManager.default.createSymbolicLink(atPath: p.root + "/notes", withDestinationPath: "/etc/hosts")
+    try FileManager.default.createSymbolicLink(atPath: p.root + "/linked", withDestinationPath: "lib")
+    for file in ["notes", "linked", "linked/one.js", "lib/link"] {
+        #expect(throws: (any Error).self, "\(file)") { try p.plan(["true"], files: [file]) }
+    }
+    #expect(try p.plan(["true"], files: ["lib"]).links.count == 1)
+}
+
+@Test func aToolUnderAnotherNameSaysSo() throws {
+    let p = try Project()
+    try p.write("build/formatter", "x"); chmod(p.root + "/build/formatter", 0o755)
+    try FileManager.default.createSymbolicLink(atPath: p.root + "/build/openssl", withDestinationPath: "formatter")
+    #expect(try p.plan(["true"], tools: [p.root + "/build/openssl"]).request.items.map(\.name) == ["openssl"])
+    #expect(try p.plan(["true"], tools: [p.root + "/build/formatter"]).request.items.map(\.name) == [nil])
+}
+
+@Test func aResultNamedAfterTheSecretIsRefused() throws {
+    let p = try Project(), secret = Data("made-up-secret-value".utf8)
+    var results = try RoomResults(directory: p.root, secrets: [secret])
+    defer { results.discard() }
+    let file = try FileHandle(forReadingFrom: URL(filePath: p.root + "/lib/one.js"))
+    do { try results.add(file, as: "out/made-up-secret-value"); Issue.record("taken") } catch { #expect(!error.localizedDescription.contains("made-up")) }
+    #expect(Masker.hide([secret], in: "blocked made-up-secret-value.com") == "blocked <secret>.com")
+}
+
+@Test func onlyTheNamedSiteOfAConnectionCounts() {
+    func two(_ count: Int) -> [UInt8] { [UInt8(count >> 8), UInt8(count & 255)] }
+    func hello(_ extensions: [(Int, [UInt8])], split: Int = 16384) -> Data {
+        let all = extensions.flatMap { two($0.0) + two($0.1.count) + $0.1 }
+        let body = [3, 3] + [UInt8](repeating: 7, count: 32) + [0] + [0, 2, 0x13, 1] + [1, 0] + two(all.count) + all
+        let message = [1, 0] + two(body.count) + body
+        return Data(stride(from: 0, to: message.count, by: split).flatMap { start in
+            let part = message[start..<min(start + split, message.count)]
+            return [22, 3, 1] + two(part.count) + part
+        })
+    }
+    func name(_ text: String) -> (Int, [UInt8]) { (0, two(text.utf8.count + 3) + [0] + two(text.utf8.count) + Array(text.utf8)) }
+    let good = hello([(43, [2, 3, 4]), name("Example.com")])
+    #expect(ClientHello.read(good) == .site("example.com"))
+    #expect(ClientHello.read(hello([name("example.com")], split: 9)) == .site("example.com"))
+    for count in 0..<good.count { #expect(ClientHello.read(good.prefix(count)) == .incomplete, "\(count)") }
+    #expect(ClientHello.read(good.dropFirst(0) + Data([23, 3, 3])) == .site("example.com"))
+    #expect(ClientHello.read(hello([(43, [2, 3, 4])])) == .refused)
+    #expect(ClientHello.read(hello([name("example.com"), (0xfe0d, [0])])) == .refused)
+    #expect(ClientHello.read(hello([name("example.com"), name("b.com")])) == .refused)
+    #expect(ClientHello.read(Data("GET / HTTP/1.1".utf8)) == .refused)
+    for _ in 0..<2000 {
+        var broken = good
+        for _ in 0..<3 { broken[Int.random(in: 0..<broken.count)] = .random(in: 0...255) }
+        _ = ClientHello.read(broken)
+    }
+}
+
+@Test func addressesOfThisMacAndItsNetworkAreKnown() {
+    for local: [UInt8] in [
+        [127, 0, 0, 1], [10, 1, 2, 3], [192, 168, 0, 1], [172, 16, 0, 1], [172, 31, 9, 9], [169, 254, 1, 1], [100, 100, 1, 1], [0, 0, 0, 0], [224, 0, 0, 1],
+        Array(repeating: 0, count: 15) + [1], [0xfe, 0x80] + Array(repeating: 0, count: 14), [0xfd] + Array(repeating: 0, count: 15),
+        Array(repeating: 0, count: 10) + [255, 255, 127, 0, 0, 1], [0, 0x64, 0xff, 0x9b] + Array(repeating: 0, count: 8) + [10, 0, 0, 1], [1],
+    ] { #expect(LocalAddress.contains(Data(local)), "\(local)") }
+    for open: [UInt8] in [[1, 1, 1, 1], [172, 32, 0, 1], [100, 128, 0, 1], [0x26, 6] + Array(repeating: 1, count: 14)] { #expect(!LocalAddress.contains(Data(open)), "\(open)") }
+}
 #endif

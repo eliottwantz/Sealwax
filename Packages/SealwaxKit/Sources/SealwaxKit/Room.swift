@@ -6,6 +6,8 @@ public struct RoomItem: Codable, Sendable, Equatable {
     /// From the command's folder. For a tool, where it really is.
     public var path: String
     public var isTool: Bool
+    /// What the command calls a tool, if that isn't the end of `path`.
+    public var name: String?
     /// Nil if it's one file.
     public var fileCount: Int?
     public var size: Int
@@ -80,7 +82,7 @@ public struct RoomPlan: Sendable {
         var command = command
         if Self.systemFolders.contains(where: program.hasPrefix), !name.hasPrefix(".") {
             command[0] = program
-        } else if name.contains("/"), let path = try? Self.relative(name, directory, root) {
+        } else if name.contains("/"), let path = try? Self.relative(name, directory, root), builder.has(path) || !Self.isLink(path, in: root) {
             try builder.add(path)
             command[0] = "project/" + path
         } else {
@@ -126,6 +128,16 @@ public struct RoomPlan: Sendable {
         return String(cString: resolved)
     }
 
+    /// Whether it, or a folder on the way to it, really is somewhere else.
+    private static func isLink(_ path: String, in root: String) -> Bool {
+        var place = root
+        return path.split(separator: "/").contains { part in
+            place += "/" + part
+            var info = stat()
+            return lstat(place, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+        }
+    }
+
     /// The same place, seen from the command's folder.
     private static func relative(_ name: String, _ directory: String, _ root: String, mustExist: Bool = true) throws -> String {
         var path = name
@@ -146,9 +158,16 @@ public struct RoomPlan: Sendable {
 
         init(root: String) { self.root = root }
 
+        func has(_ path: String) -> Bool {
+            items.contains { !$0.isTool && ($0.path == path || $0.fileCount != nil && path.hasPrefix($0.path + "/")) }
+        }
+
         mutating func add(_ path: String) throws {
-            guard !items.contains(where: { !$0.isTool && ($0.path == path || path.hasPrefix($0.path + "/")) && ($0.path == path || $0.fileCount != nil) })
-            else { return }
+            guard !has(path) else { return }
+            // The approval would name one file, and the command would get another.
+            guard !RoomPlan.isLink(path, in: root) else {
+                throw SealwaxError.badSecrets("\(Visible.text(path)) is a link, or in a linked folder. Use the path of the real file.")
+            }
             let full = root + "/" + path
             var info = stat()
             guard stat(full, &info) == 0 else { throw SealwaxError.badSecrets("Can't read \(Visible.text(path)).") }
@@ -194,7 +213,8 @@ public struct RoomPlan: Sendable {
             }
             let file = try read(real)
             append(Entry(source: real, path: name, isTool: true, hash: file.hash))
-            items.append(RoomItem(path: real, isTool: true, size: file.size, hash: file.hash))
+            let isRenamed = URL(filePath: real).lastPathComponent != name
+            items.append(RoomItem(path: real, isTool: true, name: isRenamed ? name : nil, size: file.size, hash: file.hash))
             return name
         }
 
@@ -258,6 +278,9 @@ public struct RoomResults {
     public mutating func add(_ file: FileHandle, as path: String) throws {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard !parts.contains(where: { ["", ".", ".."].contains($0) }), !path.contains("\0") else { throw SealwaxError.protocolError }
+        guard !needles.contains(where: { Data(path.utf8).range(of: $0) != nil }) else {
+            throw SealwaxError.badSecrets("The name of a result has a secret in it, so nothing was brought back from the sealed room.")
+        }
         try Self.checkParent(of: path, in: root)
         let final = root + "/" + path, folder = String(final[..<final.lastIndex(of: "/")!])
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -295,6 +318,12 @@ public struct RoomResults {
 }
 
 extension Masker {
+    /// A whole text without the secrets.
+    public static func hide(_ secrets: [Data], in text: String) -> String {
+        var masker = Masker(secrets: secrets)
+        return String(decoding: masker.mask(Data(text.utf8)) + masker.finish(), as: UTF8.self)
+    }
+
     /// Whether a file holds a secret, as it is or in a usual encoding.
     public static func finds(_ secrets: [Data], in data: Data) -> Bool {
         needles(for: secrets).contains { data.range(of: $0) != nil }

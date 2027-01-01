@@ -126,6 +126,11 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     /// Whether the command could copy the secrets.
     public var isOutside: Bool { signing == nil && room == nil }
 
+    /// Variables whose secret the command seems to write into what it starts. macOS shows that to every program on the Mac.
+    public var exposed: [String] {
+        secrets.compactMap(\.variable).filter { name in command.contains { $0.contains("$" + name) || $0.contains("${" + name) } }
+    }
+
     /// For the Touch ID and Face ID prompts. Starts with a small letter, as macOS puts it in a sentence.
     public var reason: String {
         signing.map { "sign \($0.summary) with \(summary)" } ?? "use \(summary)\(isOutside ? " outside the sealed room" : "") for: \(shortCommand)"

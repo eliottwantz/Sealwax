@@ -38,6 +38,12 @@ enum RoomLink {
 
     /// Only programs that the developer of Sealwax signed, and only this one of them.
     static func requirement(_ id: String) -> String {
-        "anchor apple generic and certificate leaf[subject.OU] = \"TU3N92HFXF\" and identifier \"\(id)\""
+        #if DEBUG
+        let kind = ""
+        #else
+        // Developer ID, which only the released app has. The certificates for trying things out are easier to get at.
+        let kind = " and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+        #endif
+        return "anchor apple generic\(kind) and certificate leaf[subject.OU] = \"TU3N92HFXF\" and identifier \"\(id)\""
     }
 }
