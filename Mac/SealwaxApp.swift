@@ -13,6 +13,13 @@ struct SealwaxApp: App {
         if CommandLine.arguments.contains("--check-notifications") { Self.checkNotifications() }
         #if DEBUG
         if Demo.current == nil { Installation.quitIfAlreadyRunning() }
+        // Acts like a new Mac, to try the recovery key. iCloud and the iPhone keep theirs.
+        if CommandLine.arguments.contains("--forget-this-mac") {
+            for name in [SavedItem.vault, SavedItem.phone, SavedItem.macApproval, SavedItem.macIdentity, SavedItem.mlkem] {
+                KeychainStore.delete(name)
+            }
+            exit(0)
+        }
         #else
         Installation.quitIfAlreadyRunning()
         #endif
