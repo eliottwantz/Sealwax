@@ -119,8 +119,8 @@ description = "Install the release on this Mac and the iPhone"
 depends = ["install:mac", "install:iphone"]
 
 [tasks.request]
-description = "Ask for the dummy secret, to try an approval. This notifies the iPhone"
-run = '''~/.local/bin/sealwax run --secret DUMMY="op://Sealwax/Dummy Secret 1/password" -- /bin/sh -c 'echo "value: $DUMMY"' '''
+description = "Ask for a made-up secret named Dummy, to try an approval. This notifies the iPhone"
+run = '''~/.local/bin/sealwax run --secret 'DUMMY=Dummy' -- /bin/sh -c 'echo "length: ${#DUMMY}"' '''
 
 [tasks.icloud]
 description = "Show the iCloud subscriptions and any messages left behind"

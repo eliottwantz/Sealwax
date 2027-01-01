@@ -8,15 +8,15 @@
 //   --notes   What to Test. By default, Claude writes it from the changes since the previous tag.
 //   --dry-run Look everything up and write What to Test, but change nothing.
 //
-// The App Store Connect API key stays in the Sealwax vault. This starts itself again through `sealwax run`, so you
-// approve each release. ASC_KEY_ID, ASC_ISSUER_ID and ASC_PRIVATE_KEY replace that when all three are set.
+// The App Store Connect API key stays in Sealwax. This starts itself again in the sealed room, which reaches only Apple's
+// API, so you approve each release. ASC_KEY_ID, ASC_ISSUER_ID and ASC_PRIVATE_KEY replace that when all three are set.
 
 import { sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const bundleID = "com.develiott.Sealwax";
 const api = "https://api.appstoreconnect.apple.com";
-const keyItem = "op://Sealwax/App Store Connect Key";
+const script = ".mise/tasks/release/testers";
 
 // MARK: Arguments
 
@@ -47,7 +47,9 @@ function jj(...jjArgs: string[]): string {
   return result.stdout.toString();
 }
 
-const tags = jj("tag", "list", "-T", 'name ++ "\\n"', "glob:v*+*")
+// The sealed room has no repository, and gets the tag that was looked up before.
+const tagNames = keyOnStdin ? tagArgument! : jj("tag", "list", "-T", 'name ++ "\\n"', "glob:v*+*");
+const tags = tagNames
   .split("\n")
   .map((name) => name.match(/^v(.+)\+(\d+)$/))
   .filter((match) => match !== null)
@@ -78,7 +80,7 @@ function writeNotes(locale: string): string {
 
   const language = new Intl.DisplayNames(["en"], { type: "language" }).of(locale) ?? "English";
   const generic = genericNotes[locale.split("-")[0]] ?? genericNotes.en;
-  const instructions = `You write the "What to Test" text for a TestFlight build of Sealwax. Sealwax lets commands and AI agents on a Mac use secrets from 1Password without seeing them, after the user approves each use with Face ID on the iPhone or Touch ID on the Mac. Testers have the iPhone app from TestFlight and the Mac app.
+  const instructions = `You write the "What to Test" text for a TestFlight build of Sealwax. Sealwax lets commands and AI agents on a Mac use secrets without seeing them, after the user approves each use with Face ID on the iPhone or Touch ID on the Mac. Testers have the iPhone app from TestFlight and the Mac app.
 
 You get the README, the commit messages and the diff since the previous build. ${previousTag
     ? "Describe only what a tester can see or notice: new features, changed screens, and fixed bugs they could have run into. Leave out everything else: refactoring, tests, build and release scripts, documentation, logging and screens that only exist in debug builds."
@@ -129,12 +131,11 @@ if (!keyOnStdin && !process.env.ASC_PRIVATE_KEY) {
   const result = Bun.spawnSync(
     [
       "sealwax", "run",
-      "--secret", `ASC_KEY_ID=${keyItem}/keyid`,
-      "--secret", `ASC_ISSUER_ID=${keyItem}/issuer_id`,
-      "--stdin", `${keyItem}/private_key`,
-      // For jj.
-      "--env", "PATH",
-      "--", process.execPath, import.meta.path, tag.name, "--key-on-stdin", "--notes", notes,
+      "--secret", "ASC_KEY_ID=App Store Connect key ID",
+      "--secret", "ASC_ISSUER_ID=App Store Connect issuer ID",
+      "--stdin", "App Store Connect key",
+      "--file", script, "--site", new URL(api).host,
+      "--", process.execPath, script, tag.name, "--key-on-stdin", "--notes", notes,
       ...(groupName ? ["--group", groupName] : []), ...(dryRun ? ["--dry-run"] : []),
     ],
     { stdio: ["inherit", "inherit", "inherit"] },

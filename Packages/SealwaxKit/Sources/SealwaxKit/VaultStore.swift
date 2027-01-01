@@ -184,8 +184,12 @@ public final class VaultStore {
         guard !isDemo else { return }
         do {
             // Each one looks again, because a change may have been made after the running one looked.
-            try await turns.run { try await self.syncOnce() }
+            // One dropped connection, such as after sleep, isn't worth a warning.
+            try await turns.run { try await Mailbox.persist(for: .seconds(10)) { try await self.syncOnce() } }
             problem = nil
+        } catch SealwaxError.unreachable {
+            problem = "No connection. Changes are shared later."
+            throw SealwaxError.unreachable
         } catch {
             problem = error.localizedDescription
             throw error

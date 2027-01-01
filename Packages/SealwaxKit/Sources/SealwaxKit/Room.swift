@@ -121,7 +121,7 @@ public struct RoomPlan: Sendable {
             guard !text.hasPrefix("-"), let path = try? Self.relative(text, directory, root) else { return false }
             let isThere = there.contains(path) || there.contains { $0.hasPrefix(path + "/") }
             // A full path leads nowhere in the room, even to a file that is there.
-            return text.hasPrefix("/") || !isThere && !results.contains { $0 == path || path.hasPrefix($0) }
+            return text.hasPrefix("/") || !isThere && !results.contains { path == $0 || (path + "/").hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
         }
     }
 

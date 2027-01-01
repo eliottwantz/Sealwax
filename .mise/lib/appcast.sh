@@ -1,25 +1,14 @@
 #!/bin/bash
-# Signs a DMG and writes the update list that installed copies read. Runs through `sealwax run --stdin`, which gives it the key.
-# Usage: appcast.sh <generate_appcast> <DMG> <SHA-256 of the DMG> <release notes> <download URL prefix> <appcast to write>
+# Signs a DMG and the update list that installed copies read. Runs in the sealed room, with the key on standard input:
+# it gets nothing but these files and Sparkle's sign_update, and only the finished list comes out.
+# Usage: appcast.sh <DMG> <update list without signatures> <folder for the signed one>
 set -euo pipefail
+dmg="$1" draft="$2" output="$3"
 key="$(cat)"
 [ -n "$key" ] || { echo "No key on standard input. Run this through sealwax." >&2; exit 1; }
-tool="$1" dmg="$2" hash="$3" notes="$4" prefix="$5" appcast="$6"
-# A copy that only this script knows about, checked after copying. The original could be replaced at any time.
-folder="$(mktemp -d)"
-volume="$folder.volume"
-trap 'hdiutil detach -quiet -force "$volume" 2>/dev/null || true; rm -rf "$folder"; rmdir "$volume" 2>/dev/null || true' EXIT
-copy="$folder/$(basename "$dmg")"
-cp "$dmg" "$copy"
-echo "$hash  $copy" | shasum -a 256 --check --quiet
-codesign --verify -R '=anchor apple generic and certificate leaf[subject.OU] = "TU3N92HFXF"' "$copy"
-# Only an app that Apple has notarized. A signature alone needs no approval on this Mac.
-mkdir "$volume"
-hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "$copy"
-codesign --verify --deep --strict -R '=identifier "com.develiott.Sealwax" and certificate leaf[subject.OU] = "TU3N92HFXF"' "$volume/Sealwax.app"
-spctl --assess --type execute "$volume/Sealwax.app"
-hdiutil detach -quiet "$volume"
-printf '%s\n' "$notes" > "${copy%.dmg}.md"
-printf %s "$key" | "$tool" --ed-key-file - --embed-release-notes --download-url-prefix "$prefix" "$folder"
-echo "$hash  $copy" | shasum -a 256 --check --quiet
-cp "$folder/appcast.xml" "$appcast"
+signature="$(printf %s "$key" | sign_update --ed-key-file - -p "$dmg")"
+[[ "$signature" =~ ^[A-Za-z0-9+/]{86}==$ ]] || { echo "The DMG wasn't signed." >&2; exit 1; }
+text="$(<"$draft")"
+printf '%s\n' "${text/@SIGNATURE@/$signature}" > "$output/appcast.xml"
+printf %s "$key" | sign_update --ed-key-file - "$output/appcast.xml"
+printf %s "$key" | sign_update --ed-key-file - --verify "$output/appcast.xml"

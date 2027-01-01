@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #MISE description="Build the Mac app from a release tag, have Apple notarize it and pack it in a DMG"
 #USAGE arg "[tag]" help="Such as v0.1.0+11. Defaults to the latest one"
-#USAGE flag "--publish" help="Also put it in a GitHub release, which installed copies update to. Asks for the update key"
+#USAGE flag "--publish" help="Also put it in a GitHub release, which installed copies update to. Asks for the update key. Takes a DMG that is already made"
 #USAGE flag "--notes <notes>" default="Bug fixes and improvements." help="What the update window says is new"
 set -euo pipefail
 source .mise/lib/version.sh
@@ -12,49 +12,91 @@ version="${BASH_REMATCH[1]}" build="${BASH_REMATCH[2]}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "No tag $tag." >&2; exit 1; }
 
 root="$PWD"
-output="$root/build/mac/$version-$build"
-[ ! -e "$output" ] || output="$output-$(date +%H%M%S)"
-archive="$output/Sealwax.xcarchive"
-mkdir -p "$output/source" "$output/dmg"
-
-# From the tag, not the working copy, so that it's the same code as the iPhone build.
-git archive "$tag" | tar -x -C "$output/source"
-echo "Archiving Sealwax $version ($build) from $tag"
-xcodebuild archive -quiet -project "$output/source/Sealwax.xcodeproj" -scheme Sealwax -configuration Release \
-  -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax-tag -archivePath "$archive" \
-  -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$(mac_build "$version" "$build")"
-
-echo "Sending it to Apple to notarize"
-xcodebuild -exportArchive -quiet -archivePath "$archive" -exportPath "$output/upload" \
-  -exportOptionsPlist Config/Export-notarize.plist -allowProvisioningUpdates
-# Fails until Apple is done, which usually takes a few minutes. The app comes back with the ticket attached.
-deadline=$((SECONDS + 1800))
-until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$output/dmg" >"$output/notarize.log" 2>&1; do
-  if ((SECONDS > deadline)); then
-    tail -5 "$output/notarize.log" >&2
-    echo "Not notarized after 30 minutes." >&2
-    exit 1
-  fi
-  sleep 15
-done
-app="$output/dmg/Sealwax.app"
-xcrun stapler validate -q "$app"
-spctl --assess --type execute "$app"
-# Starts it without disturbing a running copy, because a signed app can still crash at launch.
-"$app/Contents/MacOS/Sealwax" --check-notifications >/dev/null
-ln -s /Applications "$output/dmg/Applications"
+output="build/mac/$version-$build"
 dmg="$output/Sealwax-$version-$build.dmg"
-hdiutil create -quiet -volname Sealwax -srcfolder "$output/dmg" -format UDZO "$dmg"
-codesign --sign "Developer ID Application" --timestamp "$dmg"
-echo "Made $dmg"
+make_dmg() {
+  local output="$root/$output"
+  archive="$output/Sealwax.xcarchive"
+  mkdir -p "$output/source" "$output/dmg"
+
+  # From the tag, not the working copy, so that it's the same code as the iPhone build.
+  git archive "$tag" | tar -x -C "$output/source"
+  echo "Archiving Sealwax $version ($build) from $tag"
+  xcodebuild archive -quiet -project "$output/source/Sealwax.xcodeproj" -scheme Sealwax -configuration Release \
+    -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax-tag -archivePath "$archive" \
+    -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$(mac_build "$version" "$build")"
+
+  echo "Sending it to Apple to notarize"
+  xcodebuild -exportArchive -quiet -archivePath "$archive" -exportPath "$output/upload" \
+    -exportOptionsPlist Config/Export-notarize.plist -allowProvisioningUpdates
+  # Fails until Apple is done, which usually takes a few minutes. The app comes back with the ticket attached.
+  deadline=$((SECONDS + 1800))
+  until xcodebuild -exportNotarizedApp -archivePath "$archive" -exportPath "$output/dmg" >"$output/notarize.log" 2>&1; do
+    if ((SECONDS > deadline)); then
+      tail -5 "$output/notarize.log" >&2
+      echo "Not notarized after 30 minutes." >&2
+      exit 1
+    fi
+    sleep 15
+  done
+  app="$output/dmg/Sealwax.app"
+  xcrun stapler validate -q "$app"
+  spctl --assess --type execute "$app"
+  # Starts it without disturbing a running copy, because a signed app can still crash at launch.
+  "$app/Contents/MacOS/Sealwax" --check-notifications >/dev/null
+  ln -s /Applications "$output/dmg/Applications"
+  hdiutil create -quiet -volname Sealwax -srcfolder "$output/dmg" -format UDZO "$output/unsigned.dmg"
+  codesign --sign "Developer ID Application" --identifier "Sealwax-$version-$build" --timestamp "$output/unsigned.dmg"
+  # Only a finished one gets this name.
+  mv "$output/unsigned.dmg" "$dmg"
+  echo "Made $dmg"
+}
+if [ -e "$dmg" ]; then
+  echo "Already made: $dmg"
+else
+  # Left over from a try that failed.
+  [ ! -e "$output" ] || mv "$output" "$output-$(date +%H%M%S)"
+  make_dmg
+fi
 
 if [ "${usage_publish:-}" = true ]; then
+  # What gets signed is what people get: signed by the team, and notarized.
+  volume="$(mktemp -d)"
+  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "$dmg"
+  trap 'hdiutil detach -quiet -force "$volume" 2>/dev/null || true; rmdir "$volume" 2>/dev/null || true' EXIT
+  codesign --verify --deep --strict -R '=identifier "com.develiott.Sealwax" and certificate leaf[subject.OU] = "TU3N92HFXF"' "$volume/Sealwax.app"
+  spctl --assess --type execute "$volume/Sealwax.app"
+  info() { plutil -extract "$1" raw "$volume/Sealwax.app/Contents/Info.plist"; }
+  [ "$(info CFBundleVersion)" = "$(mac_build "$version" "$build")" ]
+  [[ "$usage_notes" != *']]>'* && "$usage_notes" != *@SIGNATURE@* ]] || { echo "The notes can't have ]]> or @SIGNATURE@ in them." >&2; exit 1; }
   updates="$output/updates"
+  rm -rf "$updates"
   mkdir "$updates"
-  sealwax run --stdin 'op://Sealwax/Sealwax update key/password' -- .mise/lib/appcast.sh \
-    build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast "$dmg" \
-    "$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)" "$usage_notes" \
-    "https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/" "$updates/appcast.xml"
+  cat > "$output/appcast-draft.xml" <<XML
+<?xml version="1.0" standalone="yes"?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>Sealwax</title>
+        <sparkle:bundleIdentifier>com.develiott.Sealwax</sparkle:bundleIdentifier>
+        <item>
+            <title>$version</title>
+            <pubDate>$(LC_ALL=C date '+%a, %d %b %Y %H:%M:%S %z')</pubDate>
+            <sparkle:version>$(info CFBundleVersion)</sparkle:version>
+            <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>$(info LSMinimumSystemVersion)</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[$usage_notes
+]]></description>
+            <enclosure url="https://github.com/eliottwantz/Sealwax/releases/download/${tag/+/%2B}/${dmg##*/}" length="$(stat -f %z "$dmg")" type="application/octet-stream" sparkle:edSignature="@SIGNATURE@"></enclosure>
+        </item>
+    </channel>
+</rss>
+XML
+  hdiutil detach -quiet "$volume"
+  xmllint --noout "$output/appcast-draft.xml"
+  sparkle=build/release-Sealwax-tag/SourcePackages/artifacts/sparkle/Sparkle/bin
+  echo "Signing the update. Approve it on your iPhone or this Mac, within an hour"
+  sealwax run --stdin 'Sealwax update key' --tool "$root/$sparkle/sign_update" --file "$dmg" --file "$output/appcast-draft.xml" \
+    --result "$updates/" -- .mise/lib/appcast.sh "$dmg" "$output/appcast-draft.xml" "$updates"
   # Installed copies refuse an update without a signature.
   grep -q 'sparkle:edSignature=' "$updates/appcast.xml"
   grep -q '^edSignature: ' "$updates/appcast.xml"

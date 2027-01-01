@@ -36,6 +36,8 @@ private final class Project {
     #expect(plan.request.results == ["build/out/", "sig"])
     #expect(plan.request.sites.map(\.text) == ["example.com", "a.io:8443"])
     #expect(plan.missing == ["scripts/sign.sh"])
+    // A folder for results is there, with or without its slash. One whose name only starts the same isn't.
+    #expect(try p.plan(["sh", "lib", "lib/", "lib/one.js", "build"], results: ["lib/", "bui"]).missing == ["build"])
 }
 
 @Test func aFolderHasAnotherHashAfterAnyChange() throws {
