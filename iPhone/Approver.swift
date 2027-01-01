@@ -221,7 +221,7 @@ final class Approver {
             // Asked while Face ID is on screen, so that a dead connection is replaced before the answer needs it.
             async let stillWaiting = self.isStillWaiting(incoming.id)
             let answer = try await DeviceUnlock.unlock(
-                SavedItem.approval, reason: "Use \(incoming.request.summary) for: \(incoming.request.shortCommand)"
+                SavedItem.approval, reason: incoming.request.reason.prefix(1).uppercased() + incoming.request.reason.dropFirst()
             ) { try incoming.approve(with: $0) }
             try await self.send(answer, to: incoming, if: stillWaiting)
         }

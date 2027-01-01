@@ -82,6 +82,8 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var environment: [String: String]
     /// The program and the files named in its arguments. They must be unchanged when the command starts.
     public var files: [FileFingerprint]
+    /// Nil if it runs a command. Otherwise Sealwax signs these itself, and `command` is empty.
+    public var signing: SigningRequest?
     /// What the iPhone needs for each of these secrets, once. Nothing for the others in the vault.
     var keys: [LockedKey]
     var replyKey: HybridPublicKey
@@ -92,16 +94,48 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     /// The command as a shell would take it: added variables, then the program and its arguments. Everything that could
     /// mislead is spelled out. Line breaks and tabs stay, so that a script can be read.
     public var displayCommand: String {
+        if let signing {
+            let names = signing.files.map { Visible.argument($0.path ?? "-") }
+            return (["sealwax", "sign", Visible.argument(secrets[0].name)] + names
+                + (signing.format == .base64 ? [] : ["--format", signing.format.rawValue])).joined(separator: " ")
+        }
+        return commandLine
+    }
+
+    private var commandLine: String {
         (environment.sorted { $0.key < $1.key }.map { "\($0.key)=\(Visible.argument($0.value))" }
             + command.map(Visible.argument)).joined(separator: " ")
     }
 
     /// The start of the command on one line, for a prompt that has room for little more. Added variables are only
     /// counted, because a long one would push the command out.
-    public var shortCommand: String {
+    var shortCommand: String {
         let line = Visible.text(command.map(Visible.argument).joined(separator: " "))
         let start = line.count > 80 ? line.prefix(80) + "…" : line
         return environment.isEmpty ? start : "\(start) (added variables: \(environment.count))"
+    }
+
+    /// The title of the request on both devices.
+    public var question: String {
+        if let signing { return signing.files.count == 1 ? "Sign a file?" : "Sign \(signing.files.count) files?" }
+        return secrets.count == 1 ? "Use a secret?" : "Use \(secrets.count) secrets?"
+    }
+
+    /// For the Touch ID and Face ID prompts. Starts with a small letter, as macOS puts it in a sentence.
+    public var reason: String {
+        signing.map { "sign \($0.summary) with \(summary)" } ?? "use \(summary) for: \(shortCommand)"
+    }
+}
+
+extension AccessRequest {
+    /// A signing key only signs, and nothing else can sign. Both devices check this, with the headers that the locks cover.
+    func check(_ headers: [SecretHeader]) throws {
+        for header in headers where (header.kind == .signingKey) != (signing != nil) {
+            let name = Visible.text(header.name)
+            throw SealwaxError.badSecrets(
+                signing == nil ? "\(name) is a signing key, and no command gets it. Use sealwax sign." : "\(name) isn't a signing key.")
+        }
+        guard signing == nil || (secrets.count == 1 && command.isEmpty && signing?.files.isEmpty == false) else { throw SealwaxError.protocolError }
     }
 }
 
@@ -122,7 +156,7 @@ where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
 
     public init(
         vault: Vault, secrets: [SecretUse], command: [String], directory: String,
-        environment: [String: String] = [:], files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
+        environment: [String: String] = [:], files: [FileFingerprint] = [], signing: SigningRequest? = nil, macName: String, lifetime: TimeInterval,
         replyKey: HybridKey<P, M>, now: Date = .now
     ) throws {
         items = try secrets.map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }.map(vault.secret)
@@ -131,9 +165,10 @@ where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
         let keys = items.compactMap { item in phone.flatMap(item.lock).map { LockedKey(header: item.headerBytes, box: $0) } }
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
-            command: command, directory: directory, environment: environment, files: files,
+            command: command, directory: directory, environment: environment, files: files, signing: signing,
             keys: keys, replyKey: replyKey.publicKey)
         self.replyKey = replyKey
+        try request.check(items.map(\.header))
         bytes = try JSONEncoder().encode(request)
     }
 
@@ -195,10 +230,12 @@ public struct IncomingRequest: Sendable, Identifiable {
         bytes = try Sealing.open(box, with: inboxKey, from: macKey, channel: channel, for: .request, context: Data(id.uuidString.utf8))
         request = try JSONDecoder().decode(AccessRequest.self, from: bytes)
         // The keys must be for the secrets on screen and no others.
-        let names = try request.keys.map { try JSONDecoder().decode(SecretHeader.self, from: $0.header).name }
+        let headers = try request.keys.map { try JSONDecoder().decode(SecretHeader.self, from: $0.header) }
+        let names = headers.map(\.name)
         guard request.id == id, Set(names) == Set(request.secrets.map(\.name)), Set(names).count == names.count else {
             throw SealwaxError.protocolError
         }
+        try request.check(headers)
     }
 
     /// Refuses an older version of a secret than this phone knows.

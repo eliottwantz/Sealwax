@@ -80,8 +80,13 @@ private struct RequestPage: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Block("Secrets") { SecretList(secrets: request.secrets) }
-                    Block(lineCount > 1 ? "Command, \(lineCount) lines" : "Command") { CommandText(request: request) }
+                    if let signing = request.signing {
+                        Block("Sign with") { Text(Visible.text(request.secrets[0].name)).font(.title3.bold()) }
+                        Block(signing.files.count == 1 ? "File" : "\(signing.files.count) files") { SignedFileList(files: signing.files) }
+                    } else {
+                        Block("Secrets") { SecretList(secrets: request.secrets) }
+                        Block(lineCount > 1 ? "Command, \(lineCount) lines" : "Command") { CommandText(request: request) }
+                    }
                     Block("Details") { DetailList(request: request, showsMac: showsMac) }
                 }
                 .padding(.horizontal, Metrics.margin).padding(.vertical, 8)
@@ -185,6 +190,30 @@ private struct SecretList: View {
                 items.append((name: secret.name, uses: [secret]))
             }
         }
+    }
+}
+
+/// What Sealwax read and will sign.
+private struct SignedFileList: View {
+    let files: [SignedFile]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(file.name).font(.headline)
+                    Text(Int64(file.size), format: .byteCount(style: .file)).font(.subheadline).foregroundStyle(.secondary)
+                    if let path = file.path {
+                        Text(Visible.text(URL(filePath: path).deletingLastPathComponent().path(percentEncoded: false)))
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if let text = file.text { Text(Visible.text(text)).font(.footnote.monospaced()).textSelection(.enabled) }
+                    Text("SHA-256  \(Text(file.fingerprint).monospaced())").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .typesettingLanguage(.noHyphens)
     }
 }
 

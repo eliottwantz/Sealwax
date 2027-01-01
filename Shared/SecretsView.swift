@@ -1,3 +1,4 @@
+import CryptoKit
 import SealwaxKit
 import SwiftUI
 
@@ -88,6 +89,9 @@ struct SecretsView: View {
     @ViewBuilder private func actions(_ header: SecretHeader) -> some View {
         if let key = header.publicKey {
             Button("Copy Public Key", systemImage: "doc.on.doc") { Clipboard.copy(key.base64EncodedString()) }
+            if let key = try? Curve25519.Signing.PublicKey(rawRepresentation: key) {
+                Button("Copy Public Key for SSH", systemImage: "terminal") { Clipboard.copy(SSHSignature.publicKeyLine(key)) }
+            }
         }
         Button("Rename…", systemImage: "pencil") { sheet = .rename(header) }
         Button("Replace Value…", systemImage: "arrow.triangle.2.circlepath") { sheet = .replace(header) }

@@ -4,7 +4,7 @@ import Foundation
 /// Signatures in OpenSSH's format, as Git, jj and GitHub expect them.
 /// https://github.com/openssh/openssh-portable/blob/master/PROTOCOL.sshsig
 public enum SSHSignature {
-    static let keyType = "ecdsa-sha2-nistp256"
+    static let keyType = "ecdsa-sha2-nistp256", ed25519 = "ssh-ed25519"
 
     /// The line for GitHub, `allowed_signers` and `user.signingkey`.
     public static func publicKeyLine(_ key: P256.Signing.PublicKey) -> String {
@@ -16,13 +16,26 @@ public enum SSHSignature {
         message: Data, namespace: String, key: P256.Signing.PublicKey,
         sign: (Data) throws -> P256.Signing.ECDSASignature
     ) throws -> String {
+        try make(message, namespace, publicKeyBlob(key)) {
+            let raw = try sign($0).rawRepresentation
+            return field(keyType) + field(integer(raw.prefix(32)) + integer(raw.suffix(32)))
+        }
+    }
+
+    public static func publicKeyLine(_ key: Curve25519.Signing.PublicKey) -> String {
+        "\(ed25519) \(publicKeyBlob(key).base64EncodedString())"
+    }
+
+    static func make(message: Data, namespace: String, key: Curve25519.Signing.PrivateKey) throws -> String {
+        try make(message, namespace, publicKeyBlob(key.publicKey)) { field(ed25519) + field(try key.signature(for: $0)) }
+    }
+
+    private static func make(_ message: Data, _ namespace: String, _ publicKey: Data, sign: (Data) throws -> Data) throws -> String {
         let hash = "sha512"
         let signed = Data("SSHSIG".utf8) + field(namespace) + field("") + field(hash)
             + field(Data(SHA512.hash(data: message)))
-        let raw = try sign(signed).rawRepresentation
-        let signature = field(keyType) + field(integer(raw.prefix(32)) + integer(raw.suffix(32)))
-        let blob = Data("SSHSIG".utf8) + Data([0, 0, 0, 1]) + field(publicKeyBlob(key)) + field(namespace) + field("")
-            + field(hash) + field(signature)
+        let blob = Data("SSHSIG".utf8) + Data([0, 0, 0, 1]) + field(publicKey) + field(namespace) + field("")
+            + field(hash) + field(try sign(signed))
         var lines = ["-----BEGIN SSH SIGNATURE-----"]
         var rest = blob.base64EncodedString()[...]
         while !rest.isEmpty {
@@ -31,6 +44,8 @@ public enum SSHSignature {
         }
         return (lines + ["-----END SSH SIGNATURE-----", ""]).joined(separator: "\n")
     }
+
+    static func publicKeyBlob(_ key: Curve25519.Signing.PublicKey) -> Data { field(ed25519) + field(key.rawRepresentation) }
 
     static func publicKeyBlob(_ key: P256.Signing.PublicKey) -> Data {
         field(keyType) + field("nistp256") + field(key.x963Representation)

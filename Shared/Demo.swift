@@ -6,7 +6,7 @@ import SealwaxKit
 /// Made-up data for looking at every screen without iCloud, the keychain or a second device. Start with `-demo one`.
 /// It isn't in release builds.
 enum Demo: String {
-    case unpaired, pairing, confirm, vault, secrets, loading, empty, one, stdin, several, long, problem
+    case unpaired, pairing, confirm, vault, secrets, loading, empty, one, stdin, sign, several, long, problem
 
     static let current = UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
     static let mac = P256.KeyAgreement.PrivateKey()
@@ -38,6 +38,7 @@ enum Demo: String {
         case .unpaired, .pairing, .confirm, .vault, .secrets, .loading, .empty, .problem: []
         case .one: [Self.request(one.0, one.1)]
         case .stdin: [Self.request(["": "GitHub token"], ["/usr/local/bin/gh", "auth", "login", "--with-token"])]
+        case .sign: [Self.signing()]
         case .several: [Self.request(two.0, two.1), Self.request(one.0, one.1)]
         case .long: [Self.request(long.0, long.1)]
         }
@@ -59,6 +60,17 @@ enum Demo: String {
         try! vault.createSigningKey(name: "Example update key")
         return vault
     }()
+
+    private static func signing() -> IncomingRequest {
+        let file = #"{"path":"/Users/me/Dev/Example/build/Example 1.4.dmg","size":18350211,"hash":"\#(Data(SHA256.hash(data: Data("x".utf8))).base64EncodedString())"}"#
+        let out = try! OutgoingRequest(
+            vault: sampleVault, secrets: [SecretUse(variable: nil, name: "Example update key")], command: [],
+            directory: "/Users/me/Dev/Example",
+            signing: JSONDecoder().decode(SigningRequest.self, from: Data(#"{"files":[\#(file)],"format":"base64"}"#.utf8)),
+            macName: "My MacBook Pro", lifetime: 3600, replyKey: Pair(p256: .init(), mlkem: .init()), now: .now - 12)
+        return try! IncomingRequest(
+            out.sealed(from: mac, to: phone), id: out.request.id, inboxKey: phoneKey, macKey: mac.publicKey, channel: phone.channel)
+    }
 
     private static func request(_ secrets: [String: String], _ command: [String]) -> IncomingRequest {
         let out = try! OutgoingRequest(

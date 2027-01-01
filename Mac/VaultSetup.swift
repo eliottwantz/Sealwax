@@ -50,7 +50,7 @@ struct VaultSetup: View {
                 SetupPage(title: "Enter your recovery key", text: "All 14 groups. Spaces and capital letters don't matter.", problem: failure) {
                     VStack(spacing: 14) {
                         TextField("Recovery key", text: $typed, axis: .vertical).lineLimit(3...14).font(.body.monospaced())
-                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled().modifier(HiddenFromPrograms())
                         Button { Task { await recover() } } label: { BusyLabel(title: "Recover", busy: busy) }
                             .buttonStyle(MainButtonStyle()).disabled(typed.isEmpty || busy)
                         Button("Back") { (step, failure, typed) = (.existing, nil, "") }.buttonStyle(.link)
@@ -63,7 +63,7 @@ struct VaultSetup: View {
                     problem: nil
                 ) {
                     VStack(spacing: 20) {
-                        RecoveryGrid(groups: key.groups)
+                        RecoveryGrid(groups: key.groups).modifier(HiddenFromPrograms())
                         VStack(spacing: 10) {
                             HStack(spacing: 12) {
                                 Button(copied ? "Copied" : "Copy") {
@@ -124,6 +124,30 @@ struct VaultSetup: View {
     private func recover() async {
         await attempt { try await broker.recoverVault(RecoveryKey(text: typed)) }
     }
+}
+
+/// Any program with the right permission, such as an agent that uses the Mac, could read the key from a screenshot or
+/// from what macOS tells assistive apps. VoiceOver still gets it.
+private struct HiddenFromPrograms: ViewModifier {
+    @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
+
+    func body(content: Content) -> some View {
+        content.accessibilityHidden(!hasVoiceOver).background(HiddenFromCapture())
+    }
+}
+
+/// Keeps the window out of screenshots and screen sharing while it's there.
+private struct HiddenFromCapture: NSViewRepresentable {
+    final class Marker: NSView {
+        private weak var covered: NSWindow?
+        override func viewDidMoveToWindow() {
+            covered?.sharingType = .readOnly
+            covered = window
+            window?.sharingType = .none
+        }
+    }
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) {}
 }
 
 private struct RecoveryGrid: View {

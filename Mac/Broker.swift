@@ -67,8 +67,8 @@ final class Broker {
             identity = try EnclaveKey.background(named: SavedItem.macIdentity)
             phone = try KeychainStore.read(SavedItem.phone).map { try JSONDecoder().decode(PairedPhone.self, from: $0) }
             try Connection.listen { connection in
-                guard let run = try? connection.receive(RunCommand.self) else { return }
-                let task = Task { await self.handle(run, connection) }
+                guard let command = try? connection.receive(AppCommand.self) else { return }
+                let task = Task { await self.handle(command, connection) }
                 connection.waitForClose()
                 task.cancel()
             }
@@ -281,7 +281,7 @@ final class Broker {
 
     func approve(_ request: AccessRequest) async {
         await attempt {
-            try await DeviceUnlock.unlock(SavedItem.macApproval, reason: "use \(request.summary) for: \(request.shortCommand)") { key in
+            try await DeviceUnlock.unlock(SavedItem.macApproval, reason: request.reason) { key in
                 do { try await self.checkFiles(request.id) } catch {
                     self.local[request.id]?.yield(.failed(error))
                     return
@@ -297,14 +297,17 @@ final class Broker {
 
     // MARK: Requests
 
-    private func handle(_ run: RunCommand, _ connection: Connection) async {
+    private func handle(_ command: AppCommand, _ connection: Connection) async {
         active += 1
         defer {
             active -= 1
             if active == 0 { onIdle() }
         }
         do {
-            let code = try await perform(run, connection)
+            let code = switch command {
+            case .run(let run): try await perform(run, connection)
+            case .sign(let sign): try await self.sign(sign, connection)
+            }
             try? connection.send(RunEvent.exit(code))
         } catch {
             Log.write("ended: \(error.localizedDescription)")
@@ -312,48 +315,79 @@ final class Broker {
         }
     }
 
-    private func perform(_ run: RunCommand, _ connection: Connection) async throws -> Int32 {
-        guard let identity, vault != nil else { throw SealwaxError.notConnected }
+    private func ready(for names: [String]) async throws -> Vault {
+        guard vault != nil else { throw SealwaxError.notConnected }
         guard phone != nil || hasTouchID else { throw SealwaxError.notPaired }
+        // It may have just been added on the iPhone.
+        if names.contains(where: { (try? vault?.secret(named: $0)) == nil }) { try? await store.sync() }
+        guard let vault else { throw SealwaxError.notConnected }
+        return vault
+    }
+
+    private func perform(_ run: RunCommand, _ connection: Connection) async throws -> Int32 {
         try SecretUse.check(run.secrets)
         try SecretUse.check(run.environment, besides: run.secrets)
-        // It may have just been added on the iPhone.
-        if run.secrets.contains(where: { (try? vault?.secret(named: $0.name)) == nil }) { try? await store.sync() }
-        guard let vault else { throw SealwaxError.notConnected }
+        let vault = try await ready(for: run.secrets.map(\.name))
         guard let name = run.command.first else { throw SealwaxError.protocolError }
         var command = run.command
         command[0] = try Runner.resolve(name, path: run.searchPath, directory: run.directory)
 
-        // Keeps macOS from slowing the app down while it waits.
-        let activity = ProcessInfo.processInfo.beginActivity(
-            options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for approval")
-        defer { ProcessInfo.processInfo.endActivity(activity) }
-
         let approvedCommand = command, directory = run.directory, added = run.environment
-        let locked = try await Task.detached { 
+        let locked = try await Task.detached {
             try LockedFiles(
                 command: approvedCommand, directory: directory, environment: added, home: added["HOME"] ?? NSHomeDirectory())
         }.value
         let outgoing = try OutgoingRequest(
             vault: vault, secrets: run.secrets, command: command, directory: directory,
-            environment: run.environment, files: locked.files,
-            macName: Host.current().localizedName ?? "Mac", lifetime: Self.lifetime,
-            replyKey: EnclavePair(p256: .background(), mlkem: .generate()))
+            environment: run.environment, files: locked.files, macName: Self.macName, lifetime: Self.lifetime, replyKey: Self.replyKey())
+        self.locked[outgoing.request.id] = locked
+        defer { self.locked[outgoing.request.id] = nil }
+        return try await use(outgoing, connection) {
+            try await self.start(outgoing.request, locked: locked, secrets: $0, connection)
+        }
+    }
+
+    /// The key stays in this app. Only signatures leave it.
+    private func sign(_ command: SignCommand, _ connection: Connection) async throws -> Int32 {
+        let vault = try await ready(for: [command.key])
+        let job = try await Task.detached { try SigningJob(paths: command.paths, input: command.input, format: command.format) }.value
+        let outgoing = try OutgoingRequest(
+            vault: vault, secrets: [SecretUse(variable: nil, name: command.key)], command: [], directory: command.directory,
+            signing: job.request, macName: Self.macName, lifetime: Self.lifetime, replyKey: Self.replyKey())
+        return try await use(outgoing, connection) { secrets in
+            guard let key = secrets[command.key] else { throw SealwaxError.protocolError }
+            try connection.send(RunEvent.output(try await Task.detached { try job.sign(with: key) }.value))
+            Log.write("signed \(outgoing.request.id)")
+            return 0
+        }
+    }
+
+    private static var macName: String { Host.current().localizedName ?? "Mac" }
+    private static func replyKey() throws -> EnclavePair { try EnclavePair(p256: .background(), mlkem: .generate()) }
+
+    /// Waits for the approval, and hands over the secrets once. Every way it can end goes into the history.
+    private func use(
+        _ outgoing: OutgoingRequest<EnclaveKey, EnclaveMLKEM>, _ connection: Connection,
+        _ body: ([String: Data]) async throws -> Int32
+    ) async throws -> Int32 {
+        guard let identity else { throw SealwaxError.notConnected }
+        // Keeps macOS from slowing the app down while it waits.
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Waiting for approval")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let request = outgoing.request
         var entry = HistoryEntry(
             id: request.id, date: request.createdAt, secrets: request.secrets, command: request.displayCommand,
-            directory: directory, outcome: .failed)
+            directory: request.directory, outcome: .failed)
         defer {
             entry.device = deciders.removeValue(forKey: request.id)
             history.add(entry)
         }
-        self.locked[request.id] = locked
-        defer { self.locked[request.id] = nil }
         do {
             let secrets = try await secrets(for: outgoing, phone: phone, identity: identity, connection)
             try connection.send(RunEvent.status("approved"))
             try Task.checkCancellation()
-            let code = try await start(request, locked: locked, secrets: secrets, connection)
+            let code = try await body(secrets)
             (entry.outcome, entry.exitCode) = (Task.isCancelled ? .stopped : .ran, code)
             return code
         } catch {
@@ -369,7 +403,7 @@ final class Broker {
 
     /// Before a secret is opened. They are checked once more right before the command starts.
     private func checkFiles(_ id: UUID) async throws {
-        guard let files = locked[id] else { throw SealwaxError.alreadyHandled }
+        guard let files = locked[id] else { return }
         try await Task.detached { try files.check() }.value
     }
 

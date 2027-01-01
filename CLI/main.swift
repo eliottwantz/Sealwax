@@ -4,6 +4,7 @@ import SealwaxKit
 let usage = """
     usage: sealwax run [--stdin SECRET] [--secret NAME=SECRET ...]
                        [--env NAME[=value] ...] -- command [arguments]
+           sealwax sign KEY FILE ... [--format base64|base64url|hex|raw|ssh] [--output FILE]
 
     Asks for approval on your iPhone and this Mac, then runs the command with each secret in its variable.
     SECRET is a name from the vault in Sealwax. One approval covers all the secrets, once. Secrets are hidden in the command's output.
@@ -16,6 +17,10 @@ let usage = """
     The approval shows every added variable. For a tool outside the usual folders,
     give its full path, or add --env PATH.
 
+    `sealwax sign` signs files with an Ed25519 key from the vault. The key never leaves Sealwax, and `run` can't use it.
+    It prints the signature, or with several files one line for each: the signature, two spaces and the path. FILE can be -
+    for standard input. One approval covers all the files, as they were when you asked.
+
     A request waits up to an hour. The exit code is the command's own, or 1 if it didn't run.
 
     """
@@ -27,7 +32,6 @@ func fail(_ text: String, _ code: Int32 = 1) -> Never {
 
 func parse(_ arguments: [String]) -> RunCommand {
     var rest = arguments[...]
-    guard rest.popFirst() == "run" else { fail("unknown command\n\n" + usage, 64) }
     var secrets: [SecretUse] = []
     let current = ProcessInfo.processInfo.environment
     var environment: [String: String] = [:]
@@ -58,19 +62,55 @@ func parse(_ arguments: [String]) -> RunCommand {
         environment: environment, searchPath: current["PATH"])
 }
 
+func parseSign(_ arguments: [String]) -> (SignCommand, output: String?) {
+    var names: [String] = [], format = SignatureFormat.base64, output: String?
+    var rest = arguments[...], takesOptions = true
+    while let word = rest.popFirst() {
+        if takesOptions, word == "--" { takesOptions = false; continue }
+        guard takesOptions, word.hasPrefix("-"), word != "-" else { names.append(word); continue }
+        if word == "--format", let value = rest.popFirst().flatMap(SignatureFormat.init) { format = value; continue }
+        if word == "--output", let value = rest.popFirst() { output = value; continue }
+        fail("invalid arguments\n\n" + usage, 64)
+    }
+    guard names.count >= 2 else { fail("name a key and a file\n\n" + usage, 64) }
+    let key = names.removeFirst(), directory = FileManager.default.currentDirectoryPath
+    if output != nil, names.count > 1 { fail("--output takes the signature of one file", 64) }
+    if names.contains("-"), names.count > 1 { fail("- can't be used with other files", 64) }
+    var input: Data?
+    if names == ["-"] {
+        input = (try? FileHandle.standardInput.read(upToCount: SigningJob.inputLimit + 1)) ?? Data()
+        names = []
+    }
+    return (
+        SignCommand(
+            key: key, paths: names.map { $0.hasPrefix("/") ? $0 : directory + "/" + $0 }, input: input, format: format,
+            directory: directory), output
+    )
+}
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.isEmpty || ["--help", "-h", "help"].contains(arguments[0]) { print(usage, terminator: ""); exit(0) }
-let run = parse(arguments)
+let command: AppCommand
+var output: String?
+switch arguments[0] {
+case "run": command = .run(parse(Array(arguments.dropFirst())))
+case "sign":
+    let (sign, file) = parseSign(Array(arguments.dropFirst()))
+    (command, output) = (.sign(sign), file)
+default: fail("unknown command\n\n" + usage, 64)
+}
 
 let connection: Connection
 do { connection = try .connect() } catch { fail("Sealwax isn't running. Open it from Applications first.") }
 
 do {
-    try connection.send(run)
+    try connection.send(command)
     while let event = try connection.receive(RunEvent.self) {
         switch event {
         case .status(let text): FileHandle.standardError.write(Data("sealwax: \(text)\n".utf8))
-        case .output(let data): try FileHandle.standardOutput.write(contentsOf: data)
+        case .output(let data):
+            if let output { try data.write(to: URL(filePath: output), options: .atomic); continue }
+            try FileHandle.standardOutput.write(contentsOf: data)
         case .errorOutput(let data): try FileHandle.standardError.write(contentsOf: data)
         case .exit(let code): exit(code)
         case .failed(let reason): fail(reason)

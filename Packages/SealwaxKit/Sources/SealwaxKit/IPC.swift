@@ -22,6 +22,24 @@ public struct RunCommand: Codable, Sendable {
     }
 }
 
+/// Files that the app reads itself, or a little data from standard input.
+public struct SignCommand: Codable, Sendable {
+    public var key: String
+    public var paths: [String]
+    public var input: Data?
+    public var format: SignatureFormat
+    public var directory: String
+
+    public init(key: String, paths: [String], input: Data?, format: SignatureFormat, directory: String) {
+        (self.key, self.paths, self.input, self.format, self.directory) = (key, paths, input, format, directory)
+    }
+}
+
+public enum AppCommand: Codable, Sendable {
+    case run(RunCommand)
+    case sign(SignCommand)
+}
+
 public enum RunEvent: Codable, Sendable {
     case status(String)
     case output(Data)

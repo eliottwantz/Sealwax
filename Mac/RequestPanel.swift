@@ -75,7 +75,7 @@ struct RequestList: View {
     private var title: String {
         let count = broker.waiting.count
         if count > 1 { return "\(count) requests" }
-        return broker.waiting.first.map { $0.secrets.count > 1 ? "Use \($0.secrets.count) secrets?" : "Use a secret?" } ?? ""
+        return broker.waiting.first?.question ?? ""
     }
 }
 

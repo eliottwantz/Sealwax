@@ -101,9 +101,9 @@ private final class Delivery: @unchecked Sendable {
         switch result {
         case .success(let request):
             // The name gets its own line, because a title is cut off after a few words.
-            content.title = request.secrets.count == 1 ? "Use a secret?" : "Use \(request.secrets.count) secrets?"
+            content.title = request.question
             content.subtitle = request.secrets.map { Visible.text($0.name) }.joined(separator: ", ")
-            content.body = request.displayCommand
+            content.body = request.signing?.files.map(\.name).joined(separator: ", ") ?? request.displayCommand
         case .failure(SealwaxError.alreadyHandled):
             // It can't be dropped here, but it can stay silent and dark.
             content.title = "Already handled"
