@@ -63,6 +63,7 @@ struct RequestList: View {
             RequestBrowser(
                 requests: broker.waiting, approveSymbol: broker.hasTouchID ? "touchid" : nil,
                 deny: { broker.deny($0) }, approve: { request in Task { await broker.approve(request) } })
+            if broker.phoneNeedsUnlock { PhoneUnlockNote(broker: broker).padding(.horizontal, 20).padding(.bottom, 16) }
             if let problem = broker.problem {
                 ProblemNote(text: problem).padding(.horizontal, 20).padding(.bottom, 16)
             }

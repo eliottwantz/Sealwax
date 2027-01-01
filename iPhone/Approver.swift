@@ -29,6 +29,7 @@ final class Approver {
     /// The Mac needs a few seconds to remove an answered request, which must not come back on screen meanwhile.
     private var answered: Set<UUID> = []
     private var isSubscribed = false
+    private var givesVault = false
 
     struct Answering: Equatable {
         let id: UUID
@@ -81,6 +82,20 @@ final class Approver {
         do { try await pairing.value } catch is CancellationError {} catch { failure = error.localizedDescription }
         self.pairing = nil
         pairingCode = nil
+        if givesVault {
+            givesVault = false
+            await openForNewMac()
+        }
+    }
+
+    /// A Mac that took this iPhone's vault sends its key through iCloud, and can open nothing until this is done.
+    private func openForNewMac() async {
+        let end = Date.now + 60
+        while Date.now < end {
+            try? await store.sync()
+            if store.vault?.canUnlockMore(with: .phone) == true { return await unlockForMac() }
+            try? await Task.sleep(for: .seconds(2))
+        }
     }
 
     func cancelPairing() { pairing?.cancel() }
@@ -101,6 +116,7 @@ final class Approver {
             guard let vault = store.vault else { throw SealwaxError.notConnected }
             let grant = try welcome.grant(vault, for: offer, from: inbox, channel: phone.channel)
             try await Mailbox.persist { [mailbox] in try await mailbox.put(grant, .grant, offer.id) }
+            givesVault = true
         }
         try KeychainStore.write(approval.dataRepresentation, SavedItem.approval)
         try KeychainStore.write(phone.channel, SavedItem.channel)

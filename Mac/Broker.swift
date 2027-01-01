@@ -154,6 +154,8 @@ final class Broker {
             try store.change { try $0.setKey(phone.approval, of: .phone) }
             problem = nil
             Log.write("paired")
+            // Otherwise the iPhone would be paired and still unable to approve.
+            if phoneNeedsUnlock { await unlockForPhone() }
         } catch { problem = error.localizedDescription }
     }
 
@@ -195,6 +197,9 @@ final class Broker {
         problem = nil
         Log.write("vault recovered")
     }
+
+    /// The iPhone can't approve everything until this Mac has opened the secrets for it once.
+    var phoneNeedsUnlock: Bool { phone != nil && vault?.canUnlockMore(with: .mac) == true }
 
     /// Lets the iPhone open what this Mac can.
     func unlockForPhone() async {
@@ -445,7 +450,11 @@ final class Broker {
     /// Without internet, Touch ID on this Mac still works.
     private func deliver(_ box: Sealed, _ request: AccessRequest) async throws {
         while Date.now < request.expiresAt {
-            do { return try await mailbox.put(box, .request, request.id) } catch {
+            do {
+                try await mailbox.put(box, .request, request.id)
+                Log.write("iCloud has \(request.id)")
+                return
+            } catch {
                 try Task.checkCancellation()
                 // The mailbox may be missing if iCloud was unreachable when the app started.
                 try? await mailbox.prepare()

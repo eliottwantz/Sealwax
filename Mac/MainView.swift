@@ -81,6 +81,7 @@ struct MainView: View {
             .padding(.horizontal, 24).padding(.top, 20)
             Form {
                 if let problem { Section { ProblemNote(text: problem) } }
+                if broker.phoneNeedsUnlock { Section { PhoneUnlockNote(broker: broker) } }
                 Section {
                     if let phone = broker.phone {
                         LabeledContent {
@@ -95,14 +96,6 @@ struct MainView: View {
                         } label: {
                             Text("iPhone")
                             Text("Not paired")
-                        }
-                    }
-                    if broker.phone != nil, broker.vault?.canUnlockMore(with: .mac) == true {
-                        LabeledContent {
-                            Button("Allow…") { Task { await broker.unlockForPhone() } }
-                        } label: {
-                            Text("Your iPhone can't open every secret")
-                            Text("Allow it once with Touch ID.")
                         }
                     }
                     LabeledContent {
@@ -158,10 +151,23 @@ struct MainView: View {
     }
 
     private var approvers: String {
-        switch (broker.phone != nil, broker.hasTouchID) {
+        switch (broker.phone != nil && !broker.phoneNeedsUnlock, broker.hasTouchID) {
         case (true, true): "Approve with Touch ID or on your iPhone"
         case (true, false): "Approve on your iPhone"
         default: "Approve with Touch ID"
+        }
+    }
+}
+
+struct PhoneUnlockNote: View {
+    let broker: Broker
+
+    var body: some View {
+        LabeledContent {
+            Button("Allow…") { Task { await broker.unlockForPhone() } }
+        } label: {
+            Label("Your iPhone can't approve everything yet", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("Allow it once with Touch ID.")
         }
     }
 }
