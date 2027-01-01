@@ -261,3 +261,21 @@ extension Vault {
         }
     }
 }
+
+@MainActor @Test(.timeLimit(.minutes(1))) func manyAtOnceTakeTurns() async {
+    let turns = Turns()
+    var active = 0, most = 0, done = 0
+    let all = (0..<50).map { number in
+        Task {
+            try await turns.run {
+                active += 1
+                most = max(most, active)
+                defer { (active, done) = (active - 1, done + 1) }
+                await Task.yield()
+                if number % 3 == 0 { throw SealwaxError.unreachable }
+            }
+        }
+    }
+    for task in all { _ = try? await task.value }
+    #expect((most, done) == (1, 50))
+}

@@ -55,6 +55,24 @@ actor VaultCloud {
     }
 }
 
+/// Runs one piece of work at a time.
+@MainActor
+final class Turns {
+    private var running: Task<Void, any Error>?
+
+    func run(_ body: @escaping @MainActor () async throws -> Void) async throws {
+        while let running { _ = try? await running.value }
+        let task = Task {
+            // Cleared in here, before anyone waiting goes on. Waiting for a finished task never pauses, so otherwise the
+            // loop above would keep this thread to itself forever.
+            defer { running = nil }
+            try await body()
+        }
+        running = task
+        try await task.value
+    }
+}
+
 /// This device's copy of the vault. Saves every change, and then shares it through iCloud.
 @MainActor @Observable
 public final class VaultStore {
@@ -63,7 +81,7 @@ public final class VaultStore {
     public private(set) var problem: String?
     private let device: VaultDevice
     @ObservationIgnored private let cloud = VaultCloud()
-    @ObservationIgnored private var syncing: Task<Void, any Error>?
+    @ObservationIgnored private let turns = Turns()
     @ObservationIgnored private let isDemo: Bool
 
     public init(_ device: VaultDevice) throws {
@@ -164,13 +182,9 @@ public final class VaultStore {
     /// Takes what the other device changed, and sends what it doesn't have yet.
     public func sync() async throws {
         guard !isDemo else { return }
-        // A change may have been made after the running one looked.
-        while let running = syncing { _ = try? await running.value }
-        let task = Task { try await self.syncOnce() }
-        syncing = task
-        defer { syncing = nil }
         do {
-            try await task.value
+            // Each one looks again, because a change may have been made after the running one looked.
+            try await turns.run { try await self.syncOnce() }
             problem = nil
         } catch {
             problem = error.localizedDescription
