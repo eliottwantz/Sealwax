@@ -85,7 +85,9 @@ private struct RequestPage: View {
                         Block(signing.files.count == 1 ? "File" : "\(signing.files.count) files") { SignedFileList(files: signing.files) }
                     } else {
                         Block("Secrets") { SecretList(secrets: request.secrets) }
+                        if request.isOutside { OutsideWarning() }
                         Block(lineCount > 1 ? "Command, \(lineCount) lines" : "Command") { CommandText(request: request) }
+                        if let room = request.room { Block("In the sealed room, it can reach only") { RoomList(room: room) } }
                     }
                     Block("Details") { DetailList(request: request, showsMac: showsMac) }
                 }
@@ -190,6 +192,54 @@ private struct SecretList: View {
                 items.append((name: secret.name, uses: [secret]))
             }
         }
+    }
+}
+
+private struct OutsideWarning: View {
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Outside the sealed room").font(.headline)
+                Text("This command can copy the secret and send it anywhere. Approve only if you trust everything it runs.").font(.subheadline)
+            }
+        } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(Metrics.inset)
+        .background(.orange.opacity(0.15), in: .rect(cornerRadius: Metrics.corner))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Everything that the command gets besides macOS's own programs, all of it on screen.
+private struct RoomList: View {
+    let room: RoomRequest
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(room.items.enumerated()), id: \.offset) { _, item in
+                line(item.isTool ? "hammer" : item.fileCount == nil ? "doc" : "folder", item.path, detail(item))
+            }
+            ForEach(room.sites, id: \.self) { line("globe", $0.text, "Website") }
+            ForEach(room.results, id: \.self) { line("arrow.down.doc", $0, $0.hasSuffix("/") ? "Result, all files in this folder" : "Result") }
+            if room.sites.isEmpty { line("network.slash", nil, "No websites") }
+        }
+        .typesettingLanguage(.noHyphens)
+    }
+
+    private func detail(_ item: RoomItem) -> String {
+        let size = Int64(item.size).formatted(.byteCount(style: .file))
+        if item.isTool { return "Program, \(size)" }
+        return item.fileCount.map { "\($0) files, \(size)" } ?? size
+    }
+
+    private func line(_ symbol: String, _ name: String?, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: symbol).foregroundStyle(.secondary).frame(width: 22).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                if let name { Text(Visible.text(name)).font(.subheadline) }
+                Text(detail).font(name == nil ? .subheadline : .footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -31,10 +31,11 @@ struct Devices {
 
     func request(
         _ secrets: [SecretUse] = [SecretUse(variable: "TEST", name: "Test")], _ command: [String] = ["/bin/echo", "hi"],
-        environment: [String: String] = [:], lifetime: TimeInterval = 3600
+        environment: [String: String] = [:], lifetime: TimeInterval = 3600,
+        room: RoomRequest? = RoomRequest(items: [], results: [], sites: [])
     ) throws -> OutgoingRequest<SoftKey, MLKEM768.PrivateKey> {
         try OutgoingRequest(
-            vault: vault, secrets: secrets, command: command, directory: "/tmp", environment: environment, macName: "Mac",
+            vault: vault, secrets: secrets, command: command, directory: "/tmp", environment: environment, room: room, macName: "Mac",
             lifetime: lifetime, replyKey: .make())
     }
 
@@ -452,4 +453,25 @@ final class Folder {
     #expect(Mailbox.subject(of: push("answer-\(id)")) == nil)
     #expect(Mailbox.subject(of: [Mailbox.shownRequestKey: id.uuidString])?.request == id)
     #expect(Mailbox.subject(of: [:]) == nil)
+}
+
+@Test func aSecretLeavesTheRoomOnlyIfAllowed() throws {
+    var d = try Devices()
+    #expect(throws: (any Error).self) { try d.request(room: nil) }
+    #expect(try !d.request().request.isOutside)
+    let id = try d.vault.secret(named: "Test").id
+    let old = try d.vault.secret(named: "Test").header
+
+    try d.vault.change(id, runsOutside: true, with: d.approval)
+    let out = try d.request(room: nil)
+    #expect(out.request.isOutside && out.request.reason.contains("outside the sealed room"))
+    #expect(try out.secrets(from: d.receive(out).approve(with: d.approval), phone: d.phone, approvalKey: d.approval.publicKey) == made)
+    // The iPhone goes by the header that its lock covers, whatever the Mac says.
+    #expect(throws: (any Error).self) { try out.request.check([old]) }
+
+    // Another change keeps it, and it can be taken back.
+    try d.vault.change(id, name: "Test", with: d.approval)
+    #expect(try d.vault.secret(named: "Test").header.runsOutside == true)
+    try d.vault.change(id, runsOutside: false, with: d.approval)
+    #expect(throws: (any Error).self) { try d.request(room: nil) }
 }

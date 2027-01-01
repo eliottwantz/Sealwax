@@ -10,10 +10,18 @@ public struct RunCommand: Codable, Sendable {
     public var environment: [String: String]
     /// Where to look for the program. The request shows the path that was found.
     public var searchPath: String?
+    /// Nil to run outside the sealed room.
+    public var room: Room?
+
+    public struct Room: Codable, Sendable {
+        public var files: [String] = [], tools: [String] = [], results: [String] = [], sites: [String] = []
+        public init() {}
+    }
 
     public init(
-        secrets: [SecretUse], command: [String], directory: String, environment: [String: String], searchPath: String?
+        secrets: [SecretUse], command: [String], directory: String, environment: [String: String], searchPath: String?, room: Room?
     ) {
+        self.room = room
         self.searchPath = searchPath
         self.secrets = secrets
         self.command = command

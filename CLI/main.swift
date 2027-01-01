@@ -3,7 +3,8 @@ import SealwaxKit
 
 let usage = """
     usage: sealwax run [--stdin SECRET] [--secret NAME=SECRET ...]
-                       [--env NAME[=value] ...] -- command [arguments]
+                       [--file PATH ...] [--tool NAME ...] [--result PATH ...] [--site HOST ...]
+                       [--env NAME[=value] ...] [--outside] -- command [arguments]
            sealwax sign KEY FILE ... [--format base64|base64url|hex|raw|ssh] [--output FILE]
 
     Asks for approval on your iPhone and this Mac, then runs the command with each secret in its variable.
@@ -13,9 +14,20 @@ let usage = """
     --stdin gives the command one secret on its standard input instead, where other programs can't read it. Prefer it for
     tools that can take a secret that way, such as `gh auth login --with-token`.
 
+    The command runs in a sealed room, where it finds only macOS's own programs and what you list:
+      --file PATH    a file or folder of the current folder, copied in under the same path. The copy can't be changed.
+      --result PATH  a file that the command makes, put back into the current folder. With a slash at the end, a folder.
+                     Use a folder if the tool writes to another name first. A result with a secret in it isn't put back.
+      --tool NAME    another program that the command starts. The command's own program is copied in by itself.
+      --site HOST    a website that it may reach, such as api.example.com or example.com:8443. Only HTTPS through a proxy.
+    The approval shows the whole list. Use paths from the current folder, which the room has too. $HOME there is empty
+    and writable. If something is missing, the command fails as if it didn't exist, and blocked sites are named.
+
+    --outside runs the command as you would, with all of this Mac. It could copy the secret, so the user must have allowed
+    that for the secret in Sealwax, and the approval warns. Only for what can't work in the room, such as Xcode's tools.
+
     The command gets a small fixed environment, not yours. --env adds a variable: a value you give, or your current one.
-    The approval shows every added variable. For a tool outside the usual folders,
-    give its full path, or add --env PATH.
+    The approval shows every added variable. Outside the room, give a tool's full path, or add --env PATH.
 
     `sealwax sign` signs files with an Ed25519 key from the vault. The key never leaves Sealwax, and `run` can't use it.
     It prints the signature, or with several files one line for each: the signature, two spaces and the path. FILE can be -
@@ -35,11 +47,20 @@ func parse(_ arguments: [String]) -> RunCommand {
     var secrets: [SecretUse] = []
     let current = ProcessInfo.processInfo.environment
     var environment: [String: String] = [:]
+    var room = RunCommand.Room(), isOutside = false
     while let option = rest.popFirst(), option != "--" {
         if option == "--env", let added = rest.popFirst() {
             let parts = added.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             guard let value = parts.count > 1 ? parts[1] : current[added] else { fail("\(added) isn't set", 64) }
             environment[parts[0]] = value
+            continue
+        }
+        if option == "--outside" { isOutside = true; continue }
+        let lists: [String: WritableKeyPath<RunCommand.Room, [String]>] = [
+            "--file": \.files, "--tool": \.tools, "--result": \.results, "--site": \.sites,
+        ]
+        if let list = lists[option], let value = rest.popFirst() {
+            room[keyPath: list].append(value)
             continue
         }
         if option == "--stdin", let name = rest.popFirst() {
@@ -53,13 +74,16 @@ func parse(_ arguments: [String]) -> RunCommand {
             SecretUse(variable: String(value[..<equals]), name: String(value[equals...].dropFirst())))
     }
     guard !rest.isEmpty else { fail("no command after --\n\n" + usage, 64) }
+    if isOutside, !(room.files + room.tools + room.results + room.sites).isEmpty {
+        fail("--file, --tool, --result and --site are for the sealed room. Leave them out with --outside.", 64)
+    }
     do {
         try SecretUse.check(secrets)
         try SecretUse.check(environment, besides: secrets)
     } catch { fail(error.localizedDescription, 64) }
     return RunCommand(
         secrets: secrets, command: Array(rest), directory: FileManager.default.currentDirectoryPath,
-        environment: environment, searchPath: current["PATH"])
+        environment: environment, searchPath: current["PATH"], room: isOutside ? nil : room)
 }
 
 func parseSign(_ arguments: [String]) -> (SignCommand, output: String?) {

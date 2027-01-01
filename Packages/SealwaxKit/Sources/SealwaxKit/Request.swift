@@ -84,6 +84,8 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var files: [FileFingerprint]
     /// Nil if it runs a command. Otherwise Sealwax signs these itself, and `command` is empty.
     public var signing: SigningRequest?
+    /// Nil if the command runs outside the sealed room, where it could do anything with the secret.
+    public var room: RoomRequest?
     /// What the iPhone needs for each of these secrets, once. Nothing for the others in the vault.
     var keys: [LockedKey]
     var replyKey: HybridPublicKey
@@ -121,21 +123,29 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
         return secrets.count == 1 ? "Use a secret?" : "Use \(secrets.count) secrets?"
     }
 
+    /// Whether the command could copy the secrets.
+    public var isOutside: Bool { signing == nil && room == nil }
+
     /// For the Touch ID and Face ID prompts. Starts with a small letter, as macOS puts it in a sentence.
     public var reason: String {
-        signing.map { "sign \($0.summary) with \(summary)" } ?? "use \(summary) for: \(shortCommand)"
+        signing.map { "sign \($0.summary) with \(summary)" } ?? "use \(summary)\(isOutside ? " outside the sealed room" : "") for: \(shortCommand)"
     }
 }
 
 extension AccessRequest {
-    /// A signing key only signs, and nothing else can sign. Both devices check this, with the headers that the locks cover.
+    /// A signing key only signs, and nothing else can sign. A secret leaves the sealed room only if the user allowed that
+    /// for it. Both devices check this, with the headers that the locks cover.
     func check(_ headers: [SecretHeader]) throws {
         for header in headers where (header.kind == .signingKey) != (signing != nil) {
             let name = Visible.text(header.name)
             throw SealwaxError.badSecrets(
                 signing == nil ? "\(name) is a signing key, and no command gets it. Use sealwax sign." : "\(name) isn't a signing key.")
         }
-        guard signing == nil || (secrets.count == 1 && command.isEmpty && signing?.files.isEmpty == false) else { throw SealwaxError.protocolError }
+        for header in headers where isOutside && header.runsOutside != true {
+            throw SealwaxError.badSecrets(
+                "\(Visible.text(header.name)) can only be used in the sealed room. Leave out --outside, or change that for this secret in Sealwax.")
+        }
+        guard signing == nil || (secrets.count == 1 && command.isEmpty && room == nil && signing?.files.isEmpty == false) else { throw SealwaxError.protocolError }
     }
 }
 
@@ -156,7 +166,7 @@ where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
 
     public init(
         vault: Vault, secrets: [SecretUse], command: [String], directory: String,
-        environment: [String: String] = [:], files: [FileFingerprint] = [], signing: SigningRequest? = nil, macName: String, lifetime: TimeInterval,
+        environment: [String: String] = [:], files: [FileFingerprint] = [], signing: SigningRequest? = nil, room: RoomRequest? = nil, macName: String, lifetime: TimeInterval,
         replyKey: HybridKey<P, M>, now: Date = .now
     ) throws {
         items = try secrets.map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }.map(vault.secret)
@@ -165,7 +175,7 @@ where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
         let keys = items.compactMap { item in phone.flatMap(item.lock).map { LockedKey(header: item.headerBytes, box: $0) } }
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
-            command: command, directory: directory, environment: environment, files: files, signing: signing,
+            command: command, directory: directory, environment: environment, files: files, signing: signing, room: room,
             keys: keys, replyKey: replyKey.publicKey)
         self.replyKey = replyKey
         try request.check(items.map(\.header))

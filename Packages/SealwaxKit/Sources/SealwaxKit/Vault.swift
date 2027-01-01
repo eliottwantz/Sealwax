@@ -15,6 +15,8 @@ public struct SecretHeader: Codable, Sendable, Equatable {
     public var kind: SecretKind
     /// Of a signing key.
     public var publicKey: Data?
+    /// Whether a command outside the sealed room may get it. Nil means no.
+    public var runsOutside: Bool?
     /// Goes up with every change, so that an old copy never replaces a newer one.
     public var revision: Int
     public var changedAt: Date
@@ -221,9 +223,10 @@ public struct Vault: Codable, Sendable, Equatable {
 
     /// Needs no approval, because it only needs public keys.
     @discardableResult
-    public mutating func add(name: String, kind: SecretKind, secret: Data, now: Date = .now) throws -> UUID {
+    public mutating func add(name: String, kind: SecretKind, secret: Data, runsOutside: Bool = false, now: Date = .now) throws -> UUID {
         let (secret, publicKey) = try Self.checked(secret, kind)
-        let header = SecretHeader(id: UUID(), name: try check(name: name), kind: kind, publicKey: publicKey, revision: 1, changedAt: now)
+        let header = SecretHeader(id: UUID(), name: try check(name: name), kind: kind, publicKey: publicKey, runsOutside: runsOutside ? true : nil, revision: 1,
+            changedAt: now)
         all[header.id] = try VaultSecret(header, secret: secret, for: recipients)
         return header.id
     }
@@ -249,7 +252,7 @@ public struct Vault: Codable, Sendable, Equatable {
 
     /// Opening the old one proves the approval.
     public mutating func change<P, M>(
-        _ id: UUID, name: String? = nil, secret: Data? = nil, with device: HybridKey<P, M>, now: Date = .now
+        _ id: UUID, name: String? = nil, secret: Data? = nil, runsOutside: Bool? = nil, with device: HybridKey<P, M>, now: Date = .now
     ) throws {
         guard let old = all[id], !old.header.isDeleted else { throw SealwaxError.noSuchSecret("") }
         let oldSecret = try old.open(key: old.key(with: device))
@@ -257,6 +260,7 @@ public struct Vault: Codable, Sendable, Equatable {
         var header = old.header
         if let name { header.name = try check(name: name, besides: id) }
         header.publicKey = publicKey
+        if let runsOutside { header.runsOutside = runsOutside ? true : nil }
         header.revision += 1
         header.changedAt = now
         all[id] = try VaultSecret(header, secret: new, for: recipients)

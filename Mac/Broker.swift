@@ -22,6 +22,7 @@ final class Broker {
         didSet { if waiting.isEmpty != oldValue.isEmpty { onWaitingChange(!waiting.isEmpty) } }
     }
 
+    let room = SealedRoom()
     private let mailbox = Mailbox()
     private var identity: EnclaveKey?
     private var setup: Task<Void, Never>?
@@ -30,7 +31,7 @@ final class Broker {
     private var askedPhone: Set<UUID> = []
     let history: History
     private var outgoing: [UUID: OutgoingRequest<EnclaveKey, EnclaveMLKEM>] = [:]
-    private var locked: [UUID: LockedFiles] = [:]
+    private var checks: [UUID: @Sendable () throws -> Void] = [:]
     private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
@@ -329,6 +330,7 @@ final class Broker {
         try SecretUse.check(run.environment, besides: run.secrets)
         let vault = try await ready(for: run.secrets.map(\.name))
         guard let name = run.command.first else { throw SealwaxError.protocolError }
+        if let options = run.room { return try await perform(run, in: options, vault, connection) }
         var command = run.command
         command[0] = try Runner.resolve(name, path: run.searchPath, directory: run.directory)
 
@@ -340,11 +342,33 @@ final class Broker {
         let outgoing = try OutgoingRequest(
             vault: vault, secrets: run.secrets, command: command, directory: directory,
             environment: run.environment, files: locked.files, macName: Self.macName, lifetime: Self.lifetime, replyKey: Self.replyKey())
-        self.locked[outgoing.request.id] = locked
-        defer { self.locked[outgoing.request.id] = nil }
+        checks[outgoing.request.id] = { try locked.check() }
+        defer { checks[outgoing.request.id] = nil }
         return try await use(outgoing, connection) {
             try await self.start(outgoing.request, locked: locked, secrets: $0, connection)
         }
+    }
+
+    private func perform(_ run: RunCommand, in options: RunCommand.Room, _ vault: Vault, _ connection: Connection) async throws -> Int32 {
+        try room.checkIsOn()
+        guard run.environment["PATH"] == nil else {
+            throw SealwaxError.badSecrets("The sealed room has its own PATH. Add --tool for each program that isn't part of macOS.")
+        }
+        let plan = try await Task.detached {
+            try RoomPlan(
+                command: run.command, directory: run.directory, searchPath: run.searchPath, files: options.files, tools: options.tools,
+                results: options.results, sites: options.sites)
+        }.value
+        let outgoing = try OutgoingRequest(
+            vault: vault, secrets: run.secrets, command: plan.command, directory: run.directory, environment: run.environment,
+            room: plan.request, macName: Self.macName, lifetime: Self.lifetime, replyKey: Self.replyKey())
+        if !plan.missing.isEmpty {
+            let names = plan.missing.map(Visible.argument).joined(separator: ", ")
+            try connection.send(RunEvent.status("\(names) won't be in the sealed room. If the command reads it, stop this and add --file with its path from this folder."))
+        }
+        checks[outgoing.request.id] = { try plan.check() }
+        defer { checks[outgoing.request.id] = nil }
+        return try await use(outgoing, connection) { try await self.room.run(outgoing.request, plan, secrets: $0, connection) }
     }
 
     /// The key stays in this app. Only signatures leave it.
@@ -401,10 +425,10 @@ final class Broker {
         }
     }
 
-    /// Before a secret is opened. They are checked once more right before the command starts.
+    /// Before a secret is opened. They are checked once more right before the command starts, in the room on its own copies.
     private func checkFiles(_ id: UUID) async throws {
-        guard let files = locked[id] else { return }
-        try await Task.detached { try files.check() }.value
+        guard let check = checks[id] else { return }
+        try await Task.detached { try check() }.value
     }
 
     private func start(

@@ -6,7 +6,7 @@ import SealwaxKit
 /// Made-up data for looking at every screen without iCloud, the keychain or a second device. Start with `-demo one`.
 /// It isn't in release builds.
 enum Demo: String {
-    case unpaired, pairing, confirm, vault, secrets, loading, empty, one, stdin, sign, several, long, problem
+    case unpaired, pairing, confirm, vault, secrets, loading, empty, one, outside, stdin, sign, several, long, problem
 
     static let current = UserDefaults.standard.string(forKey: "demo").flatMap(Demo.init)
     static let mac = P256.KeyAgreement.PrivateKey()
@@ -37,6 +37,7 @@ enum Demo: String {
         return switch self {
         case .unpaired, .pairing, .confirm, .vault, .secrets, .loading, .empty, .problem: []
         case .one: [Self.request(one.0, one.1)]
+        case .outside: [Self.request(one.0, one.1, inRoom: false)]
         case .stdin: [Self.request(["": "GitHub token"], ["/usr/local/bin/gh", "auth", "login", "--with-token"])]
         case .sign: [Self.signing()]
         case .several: [Self.request(two.0, two.1), Self.request(one.0, one.1)]
@@ -56,7 +57,7 @@ enum Demo: String {
         for name in [
             "GitHub token", "App Store Connect key", "App Store Connect issuer", "Example database password", "Example API key",
             "Production signing passphrase",
-        ] { try! vault.add(name: name, kind: .value, secret: Data("made-up".utf8)) }
+        ] { try! vault.add(name: name, kind: .value, secret: Data("made-up".utf8), runsOutside: name == "GitHub token") }
         try! vault.createSigningKey(name: "Example update key")
         return vault
     }()
@@ -72,15 +73,18 @@ enum Demo: String {
             out.sealed(from: mac, to: phone), id: out.request.id, inboxKey: phoneKey, macKey: mac.publicKey, channel: phone.channel)
     }
 
-    private static func request(_ secrets: [String: String], _ command: [String]) -> IncomingRequest {
+    private static func request(_ secrets: [String: String], _ command: [String], inRoom: Bool = true) -> IncomingRequest {
+        let hash = #""hash":"AA==""#
+        let room = #"{"items":[{"path":"/opt/homebrew/bin/gh","isTool":true,"size":51200000,\#(hash)},{"path":"build/Example.zip","isTool":false,"size":18350211,\#(hash)},{"path":"scripts","isTool":false,"fileCount":12,"size":48211,\#(hash)}],"results":["build/release.json"],"sites":[{"host":"api.github.com","port":443},{"host":"uploads.github.com","port":443}]}"#
         let out = try! OutgoingRequest(
             vault: sampleVault,
             secrets: secrets.sorted { $0.key < $1.key }
                 .map { SecretUse(variable: $0.key.isEmpty ? nil : $0.key, name: $0.value) },
-            command: command, directory: "/Users/me/Dev/Example",
+            command: inRoom && command[0].hasSuffix("/gh") ? ["tools/gh"] + command.dropFirst() : command, directory: "/Users/me/Dev/Example",
             environment: secrets.count == 2 ? ["NODE_ENV": "production"] : [:],
-            files: JSONDecoder().decode(
+            files: inRoom ? [] : JSONDecoder().decode(
                 [FileFingerprint].self, from: Data(#"[{"path":"\#(command[0])","hash":"AA=="}]"#.utf8)),
+            room: inRoom ? JSONDecoder().decode(RoomRequest.self, from: Data(room.utf8)) : nil,
             macName: "My MacBook Pro", lifetime: 3600, replyKey: Pair(p256: .init(), mlkem: .init()),
             now: .now - 44)
         let box = try! out.sealed(from: mac, to: phone)

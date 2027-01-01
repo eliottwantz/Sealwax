@@ -32,6 +32,7 @@
         { "path": "<PRODUCTS>/sealwax", "id": "55B61BC830E570B0006B405B", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
         { "path": "<PRODUCTS>/SealwaxNotifications.appex", "id": "55FAE4C030E5837400DD6E3E", "type": "wrapper.app-extension", "index": false, "target-membership": [ { "build-phase": "SealwaxPhone/copy/Embed Extensions", "header-preservation": "remove-on-copy" } ] },
         { "path": "<PRODUCTS>/sealwax-sign", "id": "550ABC5630E59075009B09B0", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
+        { "path": "<PRODUCTS>/sealwax-room", "id": "550ABC5830E59075009B09B0", "type": "compiled.mach-o.executable", "index": false, "target-membership": [ { "build-phase": "Sealwax/copy/Embed sealwax", "code-sign-on-copy": true } ] },
       ],
     },
     { "kind": "folder", "path": "Mac", "target-membership": [ "Sealwax" ] },
@@ -41,6 +42,8 @@
     { "kind": "folder", "path": "Icon", "target-membership": [ "Sealwax", "SealwaxPhone" ] },
     { "kind": "folder", "path": "Notifications", "target-membership": [ "SealwaxNotifications" ] },
     { "kind": "folder", "path": "Sign", "target-membership": [ "sealwax-sign" ] },
+    { "kind": "folder", "path": "Room", "target-membership": [ "sealwax-room" ] },
+    { "kind": "folder", "path": "RoomLink", "target-membership": [ "Sealwax", "sealwax-room" ] },
   ],
   "targets": [
     {
@@ -51,6 +54,7 @@
       "dependencies": [
         "sealwax-cli",
         "sealwax-sign",
+        "sealwax-room",
       ],
       "build-phases": [
         "compile-sources",
@@ -61,6 +65,12 @@
           "name": "Embed sealwax",
           "bundle-base-path": "root",
           "relative-path": "Contents/Helpers",
+        }, {
+          "kind": "script",
+          "name": "Describe the sealed room to macOS",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "\"$SRCROOT/Config/room-plist.sh\"\n",
         },
       ],
       "package-product-members": [
@@ -212,6 +222,23 @@
         "ENABLE_HARDENED_RUNTIME": "YES",
         "PRODUCT_BUNDLE_IDENTIFIER": "$(SEALWAX_ID).sign",
         "PRODUCT_MODULE_NAME": "SealwaxSign",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SDKROOT": "macosx",
+        "SKIP_INSTALL": "YES",
+      },
+    }, {
+      "name": "sealwax-room",
+      "id": "550ABC5730E59075009B09B0",
+      "product": "Products/sealwax-room",
+      "product-type": "tool",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+      ],
+      "build-settings": {
+        "ENABLE_HARDENED_RUNTIME": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "$(SEALWAX_ID).room",
+        "PRODUCT_MODULE_NAME": "SealwaxRoom",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SDKROOT": "macosx",
         "SKIP_INSTALL": "YES",

@@ -12,6 +12,7 @@ struct SealwaxApp: App {
     init() {
         if CommandLine.arguments.contains("--check-notifications") { Self.checkNotifications() }
         #if DEBUG
+        if CommandLine.arguments.contains("--check-room") { RoomCheck.start() }
         if Demo.current == nil { Installation.quitIfAlreadyRunning() }
         // Acts like a new Mac, to try the recovery key. iCloud and the iPhone keep theirs.
         if CommandLine.arguments.contains("--forget-this-mac") {

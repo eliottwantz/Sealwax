@@ -27,7 +27,7 @@ description = "Open the Mac app with made-up data, next to the real one. Ctrl-C 
 depends = ["build:mac"]
 usage = '''
 arg "<screen>" default="one" {
-  choices "unpaired" "pairing" "confirm" "vault" "secrets" "loading" "empty" "one" "stdin" "sign" "several" "long" "problem"
+  choices "unpaired" "pairing" "confirm" "vault" "secrets" "loading" "empty" "one" "outside" "stdin" "sign" "several" "long" "problem"
 }
 '''
 run = 'build/macdebug/Build/Products/Debug/Sealwax.app/Contents/MacOS/Sealwax -demo "$usage_screen"'
@@ -37,7 +37,7 @@ description = "Open the iPhone app with made-up data in a booted simulator"
 depends = ["build:iphone"]
 usage = '''
 arg "<screen>" default="one" {
-  choices "unpaired" "secrets" "loading" "empty" "one" "stdin" "sign" "several" "long" "problem"
+  choices "unpaired" "secrets" "loading" "empty" "one" "outside" "stdin" "sign" "several" "long" "problem"
 }
 flag "--udid <udid>" default="booted" help="The simulator to use"
 '''

@@ -8,6 +8,7 @@ struct MainView: View {
     @State private var installation = Installation()
     @State private var removingPhone = false
     @State private var renewing = false
+    @State private var turningOffRoom = false
     @State private var skipsPhone = false
     @Environment(\.openWindow) private var openWindow
 
@@ -67,6 +68,13 @@ struct MainView: View {
         } message: {
             Text("It can no longer approve anything or see changes to your vault, and waiting requests are denied. Touch ID on this Mac keeps working.")
         }
+        .confirmationDialog("Turn off the sealed room?", isPresented: $turningOffRoom) {
+            Button("Turn Off", role: .destructive) { Task { await broker.room.turnOff() } }
+        } message: {
+            Text("Commands can't use your secrets until you turn it on again, except those that you let leave the room.")
+        }
+        // The user allows it in System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in broker.room.look() }
         .confirmationDialog("Make a new Touch ID key?", isPresented: $renewing) {
             Button("Make New Key") { Task { await broker.renewTouchID() } }
         } message: {
@@ -74,7 +82,7 @@ struct MainView: View {
         }
     }
 
-    private var problem: String? { broker.problem ?? installation.problem }
+    private var problem: String? { broker.problem ?? installation.problem ?? broker.room.problem }
 
     private var settings: some View {
         VStack(spacing: 0) {
@@ -111,6 +119,19 @@ struct MainView: View {
                     } label: {
                         Text("Secrets")
                         Text("\(broker.vault?.secrets.count ?? 0) in your vault")
+                    }
+                    LabeledContent {
+                        switch broker.room.state {
+                        case .on: Button("Turn Off…") { turningOffRoom = true }
+                        case .needsApproval, .off: Button("Turn On…") { broker.room.turnOn() }
+                        }
+                    } label: {
+                        Text("Sealed room")
+                        switch broker.room.state {
+                        case .on: Text("Commands reach only what you approve.")
+                        case .needsApproval: Text("Allow Sealwax in System Settings, under Login Items.").foregroundStyle(.orange)
+                        case .off: Text("Commands need it, unless you allow more for a secret.").foregroundStyle(.orange)
+                        }
                     }
                     if broker.hasTouchID, broker.phone != nil {
                         LabeledContent {

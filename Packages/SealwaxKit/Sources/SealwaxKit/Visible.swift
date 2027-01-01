@@ -71,7 +71,7 @@ public enum Visible {
     }
 
     /// Quoted for a shell unless it's plain.
-    static func argument(_ argument: String) -> String {
+    public static func argument(_ argument: String) -> String {
         let plain = !argument.isEmpty && argument.unicodeScalars.allSatisfy {
             $0.isASCII && (CharacterSet.alphanumerics.contains($0) || "-_./:=@%+,".unicodeScalars.contains($0))
         }

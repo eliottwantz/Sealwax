@@ -52,18 +52,18 @@ struct SecretsView: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
-            case .add: SecretForm(title: "Add Secret", asksName: true, asksValue: true) { name, kind, value in
-                try store.change { try $0.add(name: name, kind: kind, secret: value) }
+            case .add: SecretForm(title: "Add Secret", asksName: true, asksValue: true) { name, kind, value, runsOutside in
+                try store.change { try $0.add(name: name, kind: kind, secret: value, runsOutside: runsOutside) }
             }
-            case .createKey: SecretForm(title: "Create Signing Key", asksName: true, asksValue: false) { name, _, _ in
+            case .createKey: SecretForm(title: "Create Signing Key", asksName: true, asksValue: false) { name, _, _, _ in
                 try store.change { try $0.createSigningKey(name: name) }
             }
-            case .rename(let header): SecretForm(title: "Rename", name: header.name, asksName: true, asksValue: false) { name, _, _ in
+            case .rename(let header): SecretForm(title: "Rename", name: header.name, asksName: true, asksValue: false) { name, _, _, _ in
                 try await unlock("rename \(header.name) to \(name)") { key in
                     try store.change { try $0.change(header.id, name: name, with: key) }
                 }
             }
-            case .replace(let header): SecretForm(title: "Replace \(header.name)", name: header.name, kind: header.kind, asksName: false, asksValue: true) { _, _, value in
+            case .replace(let header): SecretForm(title: "Replace \(header.name)", name: header.name, kind: header.kind, asksName: false, asksValue: true) { _, _, value, _ in
                 try await unlock("replace the value of \(header.name)") { key in
                     try store.change { try $0.change(header.id, secret: value, with: key) }
                 }
@@ -93,15 +93,28 @@ struct SecretsView: View {
                 Button("Copy Public Key for SSH", systemImage: "terminal") { Clipboard.copy(SSHSignature.publicKeyLine(key)) }
             }
         }
+        if header.kind == .value {
+            Toggle("Only in the Sealed Room", systemImage: "lock.square", isOn: Binding { header.runsOutside != true } set: { allowOutside(!$0, header) })
+        }
         Button("Rename…", systemImage: "pencil") { sheet = .rename(header) }
         Button("Replace Value…", systemImage: "arrow.triangle.2.circlepath") { sheet = .replace(header) }
         Button("Delete…", systemImage: "trash", role: .destructive) { deleting = header }
     }
 
+    private func allowOutside(_ allowed: Bool, _ header: SecretHeader) {
+        approve(allowed ? "let commands outside the sealed room use \(header.name)" : "keep \(header.name) in the sealed room") { key in
+            try store.change { try $0.change(header.id, runsOutside: allowed, with: key) }
+        }
+    }
+
     private func delete(_ header: SecretHeader) {
+        approve("delete \(header.name)") { key in try store.change { try $0.delete(header.id, with: key) } }
+    }
+
+    private func approve(_ reason: String, _ body: @escaping (EnclavePair) throws -> Void) {
         Task {
             do {
-                try await unlock("delete \(header.name)") { key in try store.change { try $0.delete(header.id, with: key) } }
+                try await unlock(reason, body)
             } catch where DeviceUnlock.isCancel(error) {
             } catch { failure = error.localizedDescription }
         }
@@ -120,6 +133,9 @@ private struct SecretRow<Actions: View>: View {
                 Text(Visible.text(header.name)).font(.headline)
                 Text("\(header.kind == .signingKey ? "Signing key" : "Secret"), changed \(header.changedAt.formatted(date: .abbreviated, time: .omitted))")
                     .font(.subheadline).foregroundStyle(.secondary)
+                if header.runsOutside == true {
+                    Text("\(Image(systemName: "lock.open")) Can leave the sealed room").font(.subheadline).foregroundStyle(.orange)
+                }
             }
             Spacer(minLength: 0)
             Menu("Actions for \(header.name)", systemImage: "ellipsis") { actions }.labelStyle(.iconOnly)
@@ -139,7 +155,8 @@ private struct SecretForm: View {
     @State var kind = SecretKind.value
     let asksName: Bool
     let asksValue: Bool
-    let save: (String, SecretKind, Data) async throws -> Void
+    let save: (String, SecretKind, Data, _ runsOutside: Bool) async throws -> Void
+    @State private var staysInRoom = true
     @State private var typed = ""
     @State private var pasted: Data?
     @State private var problem: String?
@@ -170,6 +187,13 @@ private struct SecretForm: View {
                     } footer: {
                         Text("Sealwax never shows it again. Pasting empties the clipboard.")
                     }
+                    if asksName, kind == .value {
+                        Section {
+                            Toggle("Only in the sealed room", isOn: $staysInRoom)
+                        } footer: {
+                            Text("A command there reaches only what you approve. Outside, it could copy the secret.")
+                        }
+                    }
                 }
                 if let problem {
                     Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
@@ -183,7 +207,7 @@ private struct SecretForm: View {
             }
         }
         #if os(macOS)
-        .frame(width: 420, height: asksValue ? 330 : 170)
+        .frame(width: 420, height: asksValue ? (asksName ? 430 : 330) : 170)
         #endif
         .interactiveDismissDisabled(saving || !typed.isEmpty)
     }
@@ -211,7 +235,7 @@ private struct SecretForm: View {
         Task {
             defer { saving = false }
             do {
-                try await save(name, kind, value)
+                try await save(name, kind, value, kind == .value && !staysInRoom)
                 await close()
             } catch where DeviceUnlock.isCancel(error) {
             } catch { problem = error.localizedDescription }
