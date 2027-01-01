@@ -10,11 +10,12 @@ struct VaultSetup: View {
     @State private var replacing = false
     @State private var failure: String?
     @State private var busy = false
+    @State private var copied = false
 
     private enum Step {
         case start, existing, enter
         case show(RecoveryKey)
-        /// Two groups to type back, which proves that it was written down.
+        /// Two groups to type back, which proves that it was saved.
         case check(RecoveryKey, [Int])
     }
 
@@ -58,20 +59,28 @@ struct VaultSetup: View {
             case .show(let key):
                 SetupPage(
                     title: "Your recovery key",
-                    text: "Write it on paper and keep it somewhere safe. It opens everything without Face ID, and it's shown only now.",
+                    text: "Save it in a password manager or write it on paper. It opens everything without Face ID, and it's shown only now.",
                     problem: nil
                 ) {
                     VStack(spacing: 20) {
                         RecoveryGrid(groups: key.groups)
-                        Button("I Wrote It Down") {
-                            step = .check(key, Array((0..<14).shuffled().prefix(2)).sorted())
+                        VStack(spacing: 10) {
+                            HStack(spacing: 12) {
+                                Button(copied ? "Copied" : "Copy") {
+                                    Clipboard.copyBriefly(key.groups.joined(separator: " "))
+                                    copied = true
+                                }
+                                .buttonStyle(QuietButtonStyle())
+                                Button("I Saved It") { step = .check(key, Array((0..<14).shuffled().prefix(2)).sorted()) }
+                                    .buttonStyle(MainButtonStyle())
+                            }
+                            Text("A copy leaves the clipboard after two minutes.").font(.callout).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(MainButtonStyle())
                     }
                 }
             case .check(let key, let places):
                 SetupPage(
-                    title: "Check your paper", text: "Type groups \(places[0] + 1) and \(places[1] + 1).", problem: failure
+                    title: "Check your copy", text: "Type groups \(places[0] + 1) and \(places[1] + 1).", problem: failure
                 ) {
                     VStack(spacing: 14) {
                         TextField("Two groups", text: $typed).font(.title2.monospaced()).multilineTextAlignment(.center)
@@ -84,7 +93,7 @@ struct VaultSetup: View {
             }
         }
         .confirmationDialog("Replace the vault in iCloud?", isPresented: $replacing) {
-            Button("Replace It", role: .destructive) { step = .show(RecoveryKey()) }
+            Button("Replace It", role: .destructive) { show() }
         } message: {
             Text("iCloud already has a vault. Its secrets will be lost unless another device still has them. To keep them, choose “I already have one”.")
         }
@@ -97,14 +106,16 @@ struct VaultSetup: View {
         do { try await body() } catch { failure = error.localizedDescription }
     }
 
+    private func show() { (step, copied) = (.show(RecoveryKey()), false) }
+
     private func begin() async {
-        await attempt { if try await broker.store.hasCloudVault() { replacing = true } else { step = .show(RecoveryKey()) } }
+        await attempt { if try await broker.store.hasCloudVault() { replacing = true } else { show() } }
     }
 
     private func create(_ key: RecoveryKey, _ places: [Int]) async {
         let entered = typed.uppercased().filter { !$0.isWhitespace && $0 != "-" }
         guard entered == places.map({ key.groups[$0] }).joined() else {
-            failure = "That isn't what the key says. Check your paper."
+            failure = "That isn't what the key says. Check your copy."
             return
         }
         await attempt { try await broker.createVault(key) }

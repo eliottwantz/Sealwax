@@ -225,6 +225,21 @@ enum Clipboard {
         #endif
     }
 
+    #if os(macOS)
+    /// For the recovery key: stays on this Mac, asks clipboard histories to skip it, and is gone after two minutes.
+    static func copyBriefly(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.prepareForNewContents(with: .currentHostOnly)
+        pasteboard.setString(text, forType: .string)
+        pasteboard.setString("", forType: .init("org.nspasteboard.ConcealedType"))
+        let change = pasteboard.changeCount
+        Task {
+            try? await Task.sleep(for: .seconds(120))
+            if pasteboard.changeCount == change { clear() }
+        }
+    }
+    #endif
+
     static func clear() {
         #if os(macOS)
         NSPasteboard.general.clearContents()
