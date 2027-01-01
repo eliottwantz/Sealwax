@@ -13,7 +13,7 @@ public struct RecoveryKey: Sendable {
     /// Accepts what people write by hand: small letters, missing spaces, O for 0, and I or L for 1.
     public init(text: String) throws {
         var bytes = Data(), bits = 0, count = 0
-        for letter in text.uppercased() where !letter.isWhitespace && letter != "-" {
+        for letter in Self.withoutNumbers(text.uppercased()) where !letter.isWhitespace && letter != "-" {
             let letter: Character = letter == "O" ? "0" : letter == "I" || letter == "L" ? "1" : letter
             guard let value = Self.letters.firstIndex(of: letter) else { throw SealwaxError.badRecoveryKey }
             (bits, count) = (bits << 5 | value, count + 5)
@@ -39,6 +39,21 @@ public struct RecoveryKey: Sendable {
             }
         }
         return stride(from: 0, to: text.count, by: 4).map { String(text.dropFirst($0).prefix(4)) }
+    }
+
+    /// One group on each line, numbered, to find the groups asked for.
+    public var numberedText: String { groups.enumerated().map { "\($0 + 1). \($1)" }.joined(separator: "\n") }
+
+    /// Takes the numbers out in order, so that it still works if the lines were joined together, as in `T6096. SN9B`.
+    private static func withoutNumbers(_ text: String) -> String {
+        var text = text, start = 0
+        for number in 1...14 {
+            guard let range = text.range(of: "\(number).", range: text.index(text.startIndex, offsetBy: start)..<text.endIndex)
+            else { break }
+            start = text.distance(from: text.startIndex, to: range.lowerBound)
+            text.removeSubrange(range)
+        }
+        return text
     }
 
     private static func check(_ seed: Data) -> Data { Data(SHA256.hash(data: Data("sealwax/recovery/check/".utf8) + seed).prefix(3)) }

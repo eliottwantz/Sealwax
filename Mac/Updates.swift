@@ -62,6 +62,8 @@ extension Updates: SPUUpdaterDelegate {
         return true
     }
 
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) { Opening.staysQuietOnce() }
+
     /// Sealwax rarely quits, so an update that was downloaded by itself is installed as soon as nothing is running.
     func updater(
         _ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,

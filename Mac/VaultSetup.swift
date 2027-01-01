@@ -49,7 +49,7 @@ struct VaultSetup: View {
             case .enter:
                 SetupPage(title: "Enter your recovery key", text: "All 14 groups. Spaces and capital letters don't matter.", problem: failure) {
                     VStack(spacing: 14) {
-                        TextField("Recovery key", text: $typed, axis: .vertical).lineLimit(3...4).font(.body.monospaced())
+                        TextField("Recovery key", text: $typed, axis: .vertical).lineLimit(3...14).font(.body.monospaced())
                             .textFieldStyle(.roundedBorder).autocorrectionDisabled()
                         Button { Task { await recover() } } label: { BusyLabel(title: "Recover", busy: busy) }
                             .buttonStyle(MainButtonStyle()).disabled(typed.isEmpty || busy)
@@ -67,7 +67,7 @@ struct VaultSetup: View {
                         VStack(spacing: 10) {
                             HStack(spacing: 12) {
                                 Button(copied ? "Copied" : "Copy") {
-                                    Clipboard.copyBriefly(key.groups.joined(separator: " "))
+                                    Clipboard.copyBriefly(key.numberedText)
                                     copied = true
                                 }
                                 .buttonStyle(QuietButtonStyle())

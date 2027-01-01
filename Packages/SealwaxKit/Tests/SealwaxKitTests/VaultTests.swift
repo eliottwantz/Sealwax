@@ -251,3 +251,13 @@ extension Vault {
         for name in names { try! add(name: name, kind: .value, secret: Data("value of \(name)".utf8)) }
     }
 }
+
+@Test func aCopiedRecoveryKeyReadsBack() throws {
+    for _ in 0..<200 {
+        let key = RecoveryKey()
+        for joint in ["\n", " ", ""] {
+            let text = key.numberedText.replacingOccurrences(of: "\n", with: joint)
+            #expect(try RecoveryKey(text: text).groups == key.groups)
+        }
+    }
+}
