@@ -10,7 +10,6 @@ struct SealwaxApp: App {
 
     init() {
         if CommandLine.arguments.contains("--check-notifications") { Self.checkNotifications() }
-        if CommandLine.arguments.contains("--check-helper") { Self.checkHelper() }
         #if DEBUG
         if Demo.current == nil { Installation.quitIfAlreadyRunning() }
         #else
@@ -34,18 +33,17 @@ struct SealwaxApp: App {
         dispatchMain()
     }
 
-    /// Sends the helper a made-up token. It must start, pass the signature check and refuse the token.
-    private static func checkHelper() -> Never {
-        do {
-            _ = try SecretReader.read(["op://Sealwax/Made up/password"], token: Data("ops_made-up".utf8))
-            print("unexpected answer")
-        } catch { print(error.localizedDescription) }
-        exit(0)
-    }
-
     private static var isDemo: Bool {
         #if DEBUG
         Demo.current != nil
+        #else
+        false
+        #endif
+    }
+
+    private static var showsSecretsAtLaunch: Bool {
+        #if DEBUG
+        Demo.current == .secrets
         #else
         false
         #endif
@@ -64,7 +62,13 @@ struct SealwaxApp: App {
             .windowResizability(.contentSize)
             .windowStyle(.hiddenTitleBar)
             // At login, show the window only if something is left to set up.
-            .defaultLaunchBehavior(broker.access == nil || Self.isDemo ? .presented : .suppressed)
+            .defaultLaunchBehavior(broker.vault == nil || Self.isDemo ? .presented : .suppressed)
+            .restorationBehavior(.disabled)
+        Window("Sealwax Secrets", id: "secrets") {
+            SecretsView(store: broker.store, unlock: broker.unlock).frame(minWidth: 420, minHeight: 320)
+        }
+            .defaultSize(width: 520, height: 420)
+            .defaultLaunchBehavior(Self.showsSecretsAtLaunch ? .presented : .suppressed)
             .restorationBehavior(.disabled)
         Window("Sealwax History", id: "history") { HistoryView(history: broker.history) }
             .defaultSize(width: 640, height: 480)
@@ -88,6 +92,11 @@ struct MenuContent: View {
             openWindow(id: "main")
             NSApp.activate()
         }
+        Button("Secrets") {
+            openWindow(id: "secrets")
+            NSApp.activate()
+        }
+        .disabled(broker.vault == nil)
         Button("History") {
             openWindow(id: "history")
             NSApp.activate()

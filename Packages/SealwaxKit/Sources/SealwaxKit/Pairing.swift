@@ -35,14 +35,22 @@ public struct PairedPhone: Codable, Sendable {
     /// The ML-KEM half of both keys.
     public var mlkemKey: Data
 
+    /// A secret that only these two devices know. It proves who sent a message, even against a quantum computer.
+    public var channel: Data
+    /// The vault it already has.
+    public var vaultID: Data?
+
     /// Where requests go.
     public var inbox: HybridPublicKey { get throws { try HybridPublicKey(p256: inboxKey, mlkem: mlkemKey) } }
     /// What secrets are sealed to.
     public var approval: HybridPublicKey { get throws { try HybridPublicKey(p256: approvalKey, mlkem: mlkemKey) } }
 
     public init(
-        name: String, inboxKey: DevicePublicKey, approvalKey: DevicePublicKey, mlkemKey: MLKEM768.PublicKey
+        name: String, inboxKey: DevicePublicKey, approvalKey: DevicePublicKey, mlkemKey: MLKEM768.PublicKey,
+        vaultID: Data? = nil
     ) {
+        channel = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        self.vaultID = vaultID
         self.name = name
         self.inboxKey = inboxKey.x963Representation
         self.approvalKey = approvalKey.x963Representation
@@ -52,7 +60,7 @@ public struct PairedPhone: Codable, Sendable {
     /// Six digits that both screens show after pairing. They differ if another iPhone answered the Mac's code first.
     public func confirmation(with macKey: DevicePublicKey) -> String {
         var hasher = SHA256()
-        for part in [macKey.x963Representation, inboxKey, approvalKey, mlkemKey] {
+        for part in [macKey.x963Representation, inboxKey, approvalKey, mlkemKey, channel] {
             hasher.update(data: SHA256.hash(data: part).withUnsafeBytes { Data($0) })
         }
         let number = hasher.finalize().prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) } % 1_000_000
@@ -78,32 +86,78 @@ public struct PairedPhone: Codable, Sendable {
             presharedKey: SymmetricKey(data: offer.code), presharedKeyIdentifier: Data(offer.id.uuidString.utf8))
         let phone = try JSONDecoder().decode(Self.self, from: recipient.open(box.ciphertext))
         _ = try (phone.inbox, phone.approval)
+        guard phone.channel.count == 32 else { throw SealwaxError.protocolError }
         return phone
     }
 }
 
+/// The Mac's answer once the user has compared the numbers. Until then the iPhone keeps its old pairing.
+public struct Welcome: Codable, Sendable {
+    /// Without secrets. Nil when the Mac has no vault yet and wants the iPhone's.
+    public var vault: Vault?
+    /// The other half of the Mac's key, for a vault that the iPhone sends back.
+    var mlkemKey: Data
+
+    public init(vault: Vault?, mlkemKey: MLKEM768.PublicKey) {
+        self.vault = vault?.invitation
+        self.mlkemKey = mlkemKey.rawRepresentation
+    }
+
+    public func sealed<K: HPKEDiffieHellmanPrivateKey>(for offer: PairingOffer, from macKey: K, to phone: PairedPhone) throws -> Sealed
+    where K.PublicKey == DevicePublicKey {
+        try Sealing.seal(
+            JSONEncoder().encode(self), to: phone.inbox, from: macKey, channel: phone.channel, for: .welcome, context: Data(offer.id.uuidString.utf8))
+    }
+
+    public static func open<P, M>(_ box: Sealed, offer: PairingOffer, inboxKey: HybridKey<P, M>, channel: Data) throws -> Welcome {
+        try JSONDecoder().decode(
+            Self.self,
+            from: Sealing.open(
+                box, with: inboxKey, from: DevicePublicKey(x963Representation: offer.macKey), channel: channel, for: .welcome,
+                context: Data(offer.id.uuidString.utf8)))
+    }
+
+    /// Gives a new Mac the iPhone's vault, without secrets. Those come from iCloud.
+    public func grant<P, M>(_ vault: Vault, for offer: PairingOffer, from inboxKey: HybridKey<P, M>, channel: Data) throws -> Sealed {
+        try Sealing.seal(
+            JSONEncoder().encode(vault.invitation), to: HybridPublicKey(p256: offer.macKey, mlkem: mlkemKey), from: inboxKey.p256,
+            channel: channel, for: .grant, context: Data(offer.id.uuidString.utf8))
+    }
+
+    public static func openGrant<P, M>(
+        _ box: Sealed, offer: PairingOffer, macKey: HybridKey<P, M>, phone: PairedPhone
+    ) throws -> Vault {
+        try JSONDecoder().decode(
+            Vault.self,
+            from: Sealing.open(
+                box, with: macKey, from: DevicePublicKey(x963Representation: phone.inboxKey), channel: phone.channel, for: .grant,
+                context: Data(offer.id.uuidString.utf8)))
+    }
+}
+
 public enum SealwaxError: LocalizedError, Equatable {
-    case notAPairingCode, notPaired, notConnected, badReference(String), badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), badRecoveryKey, noSuchSecret(String), notLockedForThisDevice(String), commandNotFound(String), secretUnavailable(String), protocolError
+    case notAPairingCode, notPaired, notConnected, badSecrets(String), expired, denied, noTouchID, alreadyHandled, unreachable, fileChanged(String), notAFile(String), badRecoveryKey, otherVault, oldSecret(String), noCloudVault, noSuchSecret(String), notLockedForThisDevice(String), commandNotFound(String), protocolError
 
     public var errorDescription: String? {
         switch self {
         case .notAPairingCode: "This isn't a Sealwax pairing code."
         case .notPaired: "No iPhone is paired yet."
-        case .notConnected: "1Password isn't connected yet."
-        case .badReference(let text): "Not a secret in the Sealwax vault: \(text)"
+        case .notConnected: "Sealwax isn't set up yet. Open it to create a vault."
         case .badSecrets(let reason): reason
         case .expired: "The request expired."
-        case .noTouchID: "Connect 1Password again to approve with Touch ID."
+        case .noTouchID: "This Mac has no Touch ID key. Approve on your iPhone."
         case .alreadyHandled: "This request was already answered or stopped."
         case .unreachable: "iCloud can't be reached, so your Mac didn't get your answer. Check your connection and try again."
         case .notAFile(let path): "Not run: \(path) is a pipe or a device, so its contents can't be checked."
         case .fileChanged(let path): "Not run: \(path) changed after the request."
+        case .otherVault: "iCloud has another vault. Pair this iPhone with your Mac again."
+        case .oldSecret(let name): "\(name) was changed, and your Mac doesn't have the new version yet. Try again in a minute."
+        case .noCloudVault: "iCloud has no vault to recover."
         case .badRecoveryKey: "This isn't the whole recovery key. Check it for a typing mistake."
         case .noSuchSecret(let name): "There is no secret named \(name) in Sealwax."
         case .notLockedForThisDevice(let name): "This device can't open \(name) yet. Open Sealwax on your other device to allow it."
         case .denied: "The request was denied."
         case .commandNotFound(let name): "Command not found: \(name)"
-        case .secretUnavailable(let reason): "1Password didn't return the secret: \(reason)"
         case .protocolError: "Sealwax received a message it doesn't understand."
         }
     }

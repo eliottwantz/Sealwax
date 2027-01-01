@@ -10,8 +10,8 @@ private struct Setup {
 
     init() throws {
         vault = Vault(recovery: try recovery.pair.publicKey)
-        vault.mac = mac.publicKey
-        vault.phone = phone.publicKey
+        vault.setKey(mac.publicKey, of: .mac)
+        vault.setKey(phone.publicKey, of: .phone)
     }
 
     func read(_ name: String, _ pair: SoftPair, in vault: Vault? = nil) throws -> Data {
@@ -92,7 +92,7 @@ private struct Setup {
     var s = try Setup()
     try s.vault.add(name: "One", kind: .value, secret: s.made)
     let new = SoftPair.make()
-    s.vault.phone = new.publicKey
+    s.vault.setKey(new.publicKey, of: .phone)
     #expect(s.vault.missingLocks(openedBy: s.mac.publicKey).count == 1)
     #expect(s.vault.missingLocks(openedBy: new.publicKey).isEmpty)
     #expect(throws: SealwaxError.notLockedForThisDevice("One")) { try s.read("One", new) }
@@ -112,7 +112,7 @@ private struct Setup {
     try b.add(name: "Two", kind: .value, secret: s.made)
     let (fromA, fromB) = (a.records, b.records)
     a.merge(fromB); b.merge(fromA)
-    #expect(a == b)
+    #expect(Set(a.records.map(\.id)) == Set(b.records.map(\.id)) && a.records.allSatisfy(b.records.contains))
     // An old copy never wins.
     var c = a
     c.merge(old.records)
@@ -122,7 +122,7 @@ private struct Setup {
     b.merge(a.records); b.merge(old.records)
     #expect(b.secrets.map(\.header.name) == ["Two"])
     // New locks travel too.
-    a.phone = SoftPair.make().publicKey
+    a.setKey(SoftPair.make().publicKey, of: .phone)
     try a.relock(with: s.mac)
     b.merge(a.records)
     #expect(b.records.sorted { $0.id.uuidString < $1.id.uuidString } == a.records.sorted { $0.id.uuidString < $1.id.uuidString })
@@ -155,7 +155,7 @@ private struct Setup {
     var new = try Vault.recovered(box, with: key)
     new.merge(try cloud.map { try new.openFromCloud($0.1, id: $0.0) })
     let mac = SoftPair.make()
-    new.mac = mac.publicKey
+    new.setKey(mac.publicKey, of: .mac)
     try new.relock(with: key)
     #expect(try s.read("One", mac, in: new) == s.made)
     #expect(throws: (any Error).self) { try Vault.recovered(box, with: RecoveryKey().pair) }
@@ -169,5 +169,85 @@ private struct Setup {
     letters[20] = letters[20] == "7" ? "8" : "7"
     for text in [String(letters), groups.dropLast().joined(), "", "U" + groups.joined().dropFirst(), groups.joined() + "0"] {
         #expect(throws: SealwaxError.badRecoveryKey) { try RecoveryKey(text: text) }
+    }
+}
+
+/// Someone who can write as the other device still gets nothing without an approval here.
+@Test func aKeyFromICloudWaitsForAnApproval() throws {
+    var s = try Setup()
+    try s.vault.add(name: "One", kind: .value, secret: s.made)
+    let new = SoftPair.make()
+    s.vault.offer(Member(key: new.publicKey, revision: 2), of: .phone)
+    #expect(s.vault.key(of: .phone) == s.phone.publicKey)
+    try s.vault.add(name: "Two", kind: .value, secret: s.made)
+    for name in ["One", "Two"] { #expect(throws: (any Error).self) { try s.read(name, new) } }
+    #expect(s.vault.canUnlockMore(with: .mac) && !s.vault.canUnlockMore(with: .phone))
+    // An old or unchanged key asks for nothing.
+    var other = try Setup().vault
+    other.offer(Member(key: new.publicKey, revision: 1), of: .phone)
+    #expect(!other.canUnlockMore(with: .mac))
+    try s.vault.relock(with: s.mac)
+    #expect(!s.vault.canUnlockMore(with: .mac))
+    for name in ["One", "Two"] { #expect(try s.read(name, new) == s.made) }
+}
+
+@Test func aVaultTravelsOnlyToThePairedDevice() throws {
+    let d = try Devices(), s = try Setup(), mlkem = try MLKEM768.PrivateKey(), offer = PairingOffer(macKey: d.mac.publicKey)
+    let box = try Welcome(vault: s.vault, mlkemKey: mlkem.publicKey).sealed(for: offer, from: d.mac, to: d.phone)
+    #expect(try Welcome.open(box, offer: offer, inboxKey: d.inbox, channel: d.phone.channel).vault?.id == s.vault.id)
+    #expect(throws: (any Error).self) { try Welcome.open(box, offer: PairingOffer(macKey: d.mac.publicKey), inboxKey: d.inbox, channel: d.phone.channel) }
+    // From another Mac.
+    let forged = try Welcome(vault: s.vault, mlkemKey: mlkem.publicKey).sealed(for: offer, from: SoftKey(), to: d.phone)
+    #expect(throws: (any Error).self) { try Welcome.open(forged, offer: offer, inboxKey: d.inbox, channel: d.phone.channel) }
+    // The other way.
+    let grant = try Welcome.open(box, offer: offer, inboxKey: d.inbox, channel: d.phone.channel).grant(s.vault, for: offer, from: d.inbox, channel: d.phone.channel)
+    let macPair = SoftPair(p256: d.mac, mlkem: mlkem)
+    #expect(try Welcome.openGrant(grant, offer: offer, macKey: macPair, phone: d.phone).id == s.vault.id)
+    #expect(throws: (any Error).self) { try Welcome.openGrant(grant, offer: offer, macKey: macPair, phone: try Devices().phone) }
+}
+
+@Test func anApprovalReleasesOnlyTheSecretsOfTheRequest() throws {
+    var d = try Devices()
+    d.vault.add2(["One", "Two", "Three"])
+    let out = try d.request([SecretUse(variable: "A", name: "One"), SecretUse(variable: "B", name: "Two"), SecretUse(variable: "C", name: "One")])
+    #expect(out.request.keys.count == 2)
+    let incoming = try d.receive(out)
+    let got = try out.secrets(from: incoming.approve(with: d.approval), phone: d.phone, approvalKey: d.approval.publicKey)
+    #expect(got == ["One": Data("value of One".utf8), "Two": Data("value of Two".utf8)])
+    #expect(throws: SealwaxError.noSuchSecret("Four")) { try d.request([SecretUse(variable: "A", name: "Four")]) }
+}
+
+/// Even a changed Mac app can't get a secret that isn't on the iPhone's screen.
+@Test func theIPhoneRefusesKeysThatItDoesntShow() throws {
+    var d = try Devices()
+    d.vault.add2(["Harmless", "Valuable"])
+    let out = try d.request([SecretUse(variable: "A", name: "Harmless"), SecretUse(variable: "B", name: "Valuable")])
+    var request = out.request
+    request.secrets.removeLast()
+    let box = try Sealing.seal(JSONEncoder().encode(request), to: d.inbox.publicKey, from: d.mac, channel: d.phone.channel, for: .request, context: Data(request.id.uuidString.utf8))
+    #expect(throws: SealwaxError.protocolError) { try IncomingRequest(box, id: request.id, inboxKey: d.inbox, macKey: d.mac.publicKey, channel: d.phone.channel) }
+    // Renamed to hide it: the lock doesn't open.
+    request = out.request
+    var header = try JSONDecoder().decode(SecretHeader.self, from: request.keys[1].header)
+    header.name = "Other"
+    request.keys[1].header = try JSONEncoder().encode(header)
+    request.secrets[1].name = "Other"
+    let renamed = try Sealing.seal(JSONEncoder().encode(request), to: d.inbox.publicKey, from: d.mac, channel: d.phone.channel, for: .request, context: Data(request.id.uuidString.utf8))
+    let incoming = try IncomingRequest(renamed, id: request.id, inboxKey: d.inbox, macKey: d.mac.publicKey, channel: d.phone.channel)
+    #expect(throws: (any Error).self) { try incoming.approve(with: d.approval) }
+}
+
+@Test func theIPhoneRefusesAnOldVersionOfASecret() throws {
+    var d = try Devices()
+    d.vault.add2(["One"])
+    let incoming = try d.receive(d.request([SecretUse(variable: "A", name: "One")]))
+    try incoming.check(against: d.vault)
+    try d.vault.change(d.vault.secret(named: "One").id, secret: Data("new".utf8), with: d.approval)
+    #expect(throws: SealwaxError.oldSecret("One")) { try incoming.check(against: d.vault) }
+}
+
+extension Vault {
+    fileprivate mutating func add2(_ names: [String]) {
+        for name in names { try! add(name: name, kind: .value, secret: Data("value of \(name)".utf8)) }
     }
 }

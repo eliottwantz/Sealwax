@@ -160,7 +160,7 @@ private struct Block<Content: View>: View {
     }
 }
 
-/// Every secret, with those from the same 1Password item together.
+/// Every secret, with each way it gets to the command.
 private struct SecretList: View {
     let secrets: [SecretUse]
 
@@ -168,33 +168,21 @@ private struct SecretList: View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(items, id: \.name) { item in
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(item.name).font(.title3.bold())
-                    ForEach(item.uses, id: \.secret.variable) { use in
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) { row(use) }.lineLimit(1)
-                            VStack(alignment: .leading, spacing: 1) { row(use) }
-                        }
-                        .font(.subheadline)
-                        .accessibilityElement(children: .combine)
+                    Text(Visible.text(item.name)).font(.title3.bold())
+                    ForEach(item.uses, id: \.self) { use in
+                        Text(use.variable.map { "$" + $0 } ?? "standard input").font(.footnote.monospaced())
+                            .foregroundStyle(Color("Variable")).typesettingLanguage(.noHyphens)
                     }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }
 
-    @ViewBuilder private func row(_ use: (secret: SecretUse, field: String)) -> some View {
-        if !use.field.isEmpty { Text(use.field).foregroundStyle(.secondary) }
-        Text(use.secret.variable.map { "$" + $0 } ?? "standard input").font(.footnote.monospaced()).foregroundStyle(Color("Variable"))
-            .typesettingLanguage(.noHyphens)
-    }
-
-    /// "Item/field" or "Item/section/field". Every part is shown.
-    private var items: [(name: String, uses: [(secret: SecretUse, field: String)])] {
+    private var items: [(name: String, uses: [SecretUse])] {
         secrets.reduce(into: []) { items, secret in
-            let parts = secret.name.split(separator: "/", maxSplits: 1).map(String.init)
-            let use = (secret: secret, field: parts.count > 1 ? parts[1] : "")
-            if let index = items.firstIndex(where: { $0.name == parts.first }) { items[index].uses.append(use) } else {
-                items.append((name: parts.first ?? "", uses: [use]))
+            if let index = items.firstIndex(where: { $0.name == secret.name }) { items[index].uses.append(secret) } else {
+                items.append((name: secret.name, uses: [secret]))
             }
         }
     }

@@ -30,13 +30,14 @@ final class NotificationService: UNNotificationServiceExtension {
     override func serviceExtensionTimeWillExpire() { delivery?.finish(.failure(Problem("iCloud took too long"))) }
 
     private static func open(_ id: UUID) async throws -> AccessRequest {
-        guard let mac = try KeychainStore.read(SavedItem.mac), let inbox = try KeychainStore.read(SavedItem.inbox)
+        guard let mac = try KeychainStore.read(SavedItem.mac), let inbox = try KeychainStore.read(SavedItem.inbox),
+            let channel = try KeychainStore.read(SavedItem.channel)
         else { throw Problem("the keys weren't found") }
         guard let box = try await Mailbox().get(Sealed.self, .request, id)
         else { throw SealwaxError.alreadyHandled }
         return try IncomingRequest(
             box, id: id, inboxKey: EnclavePair(p256: EnclaveKey(dataRepresentation: inbox), mlkem: .saved()),
-            macKey: DevicePublicKey(x963Representation: mac)
+            macKey: DevicePublicKey(x963Representation: mac), channel: channel
         ).request
     }
 }
@@ -101,7 +102,7 @@ private final class Delivery: @unchecked Sendable {
         case .success(let request):
             // The name gets its own line, because a title is cut off after a few words.
             content.title = request.secrets.count == 1 ? "Use a secret?" : "Use \(request.secrets.count) secrets?"
-            content.subtitle = request.secrets.map(\.name).joined(separator: ", ")
+            content.subtitle = request.secrets.map { Visible.text($0.name) }.joined(separator: ", ")
             content.body = request.displayCommand
         case .failure(SealwaxError.alreadyHandled):
             // It can't be dropped here, but it can stay silent and dark.

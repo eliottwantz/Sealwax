@@ -4,6 +4,8 @@ import SwiftUI
 struct ContentView: View {
     @Bindable var approver: Approver
     @State private var scanning = false
+    @State private var showsSecrets = false
+    @State private var renewing = false
 
     var body: some View {
         NavigationStack {
@@ -12,7 +14,9 @@ struct ContentView: View {
                 .toolbar {
                     if approver.macKey != nil {
                         Menu("More", systemImage: "ellipsis") {
+                            Button("Secrets", systemImage: "key.horizontal") { showsSecrets = true }
                             Button("Pair Again", systemImage: "qrcode.viewfinder") { scanning = true }
+                            Button("New Face ID Key", systemImage: "faceid") { renewing = true }
                         }
                     }
                 }
@@ -21,11 +25,24 @@ struct ContentView: View {
         .overlay { AnswerStamp(answer: approver.lastAnswer) }
         .alert("That didn't work", isPresented: $approver.failure.isPresent, presenting: approver.failure) { _ in
         } message: { Text($0) }
-        .alert(
-            approver.pairingCode ?? "", isPresented: $approver.pairingCode.isPresent
-        ) { Button("Done") {} } message: {
-            Text("Your Mac must show the same number. If it doesn't, choose Different Number there.")
+        .confirmationDialog("Make a new Face ID key?", isPresented: $renewing, titleVisibility: .visible) {
+            Button("Make New Key") { Task { await approver.renewFaceID() } }
+        } message: {
+            Text("Only needed after Face ID was changed. Until you allow the new key on your Mac, this iPhone can't approve anything.")
         }
+        .sheet(isPresented: $showsSecrets) {
+            NavigationStack {
+                SecretsView(store: approver.store, unlock: approver.unlock)
+                    .navigationTitle("Secrets")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showsSecrets = false } } }
+            }
+        }
+        .fullScreenCover(isPresented: Binding { approver.pairingCode != nil } set: { _ in }) {
+            PairingCheck(code: approver.pairingCode ?? "", cancel: approver.cancelPairing)
+        }
+        #if DEBUG
+        .onAppear { if Demo.current == .secrets { showsSecrets = true } }
+        #endif
         .fullScreenCover(isPresented: $scanning) {
             ScannerScreen { text in
                 scanning = false
@@ -42,11 +59,13 @@ struct ContentView: View {
                 if approver.requests.isEmpty {
                     // Scrolls only so that it can be pulled to refresh.
                     ScrollView { emptyState.containerRelativeFrame(.vertical) }
+                        .safeAreaInset(edge: .top) { macNote }
                 } else {
                     VStack(spacing: 0) {
                         if let problem = approver.problem {
                             ProblemNote(text: problem).padding(.horizontal, 16).padding(.bottom, 10)
                         }
+                        macNote
                         RequestBrowser(
                             requests: approver.requests.map(\.request), showsMac: true,
                             answering: approver.answering.map { ($0.id, $0.approved) }, approveSymbol: "faceid",
@@ -73,6 +92,20 @@ struct ContentView: View {
         }
     }
 
+    /// After the Mac was replaced, or its fingerprints changed.
+    @ViewBuilder private var macNote: some View {
+        if approver.store.vault?.canUnlockMore(with: .phone) == true {
+            HStack {
+                Text("Your Mac can't open every secret.").font(.subheadline)
+                Spacer()
+                Button("Allow…") { Task { await approver.unlockForMac() } }.font(.subheadline.bold())
+            }
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20))
+            .padding(.horizontal, 16).padding(.bottom, 10)
+        }
+    }
+
     private func answer(_ request: AccessRequest, _ send: @escaping (IncomingRequest) async -> Void) {
         guard let incoming = approver.requests.first(where: { $0.id == request.id }) else { return }
         Task { await send(incoming) }
@@ -94,6 +127,30 @@ struct ContentView: View {
         } else {
             ProgressView("Checking for requests")
         }
+    }
+}
+
+/// Stays until the Mac has confirmed the number.
+private struct PairingCheck: View {
+    let code: String
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Spacer()
+            SealImage(size: 110)
+            Text(code).font(.system(size: 54, weight: .semibold).monospacedDigit())
+            VStack(spacing: 8) {
+                Text("Check your Mac").font(.title2.bold())
+                Text("If it shows the same number, choose Same Number there. If it doesn't, choose Different Number, and cancel here.")
+                    .foregroundStyle(.secondary)
+            }
+            ProgressView().padding(.top, 8)
+            Spacer()
+            Button("Cancel", action: cancel).buttonStyle(QuietButtonStyle())
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 28).padding(.bottom, 16)
     }
 }
 

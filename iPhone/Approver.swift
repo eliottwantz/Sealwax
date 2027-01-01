@@ -19,8 +19,12 @@ final class Approver {
     var problem: String?
     /// Why the last thing the user did failed. Stays until they close it.
     var failure: String?
-    /// The number to compare with the Mac's after pairing.
-    var pairingCode: String?
+    /// The number to compare with the Mac's, while the Mac hasn't confirmed it.
+    private(set) var pairingCode: String?
+    let store: VaultStore
+    private var channel: Data?
+    private var pairing: Task<Void, any Error>?
+    private var lastSync = ContinuousClock.now - .seconds(60)
     private let mailbox = Mailbox()
     /// The Mac needs a few seconds to remove an answered request, which must not come back on screen meanwhile.
     private var answered: Set<UUID> = []
@@ -35,6 +39,7 @@ final class Approver {
         #if DEBUG
         if let demo = Demo.current {
             macKey = demo.macKey
+            store = VaultStore(demo: demo.macKey == nil ? nil : Demo.sampleVault, .phone)
             requests = demo.requests
             problem = demo.problem
             hasLoaded = demo != .loading
@@ -42,28 +47,90 @@ final class Approver {
         }
         #endif
         SavedItem.deleteOld()
+        do { store = try VaultStore(.phone) } catch {
+            store = VaultStore(demo: nil, .phone)
+            problem = "The vault can't be read: \(error.localizedDescription)"
+            return
+        }
         do {
+            channel = try KeychainStore.read(SavedItem.channel)
             macKey = try KeychainStore.read(SavedItem.mac).map { try DevicePublicKey(x963Representation: $0) }
         } catch { problem = error.localizedDescription }
     }
 
+    /// Changes nothing until the user has confirmed the number on the Mac.
     func pair(with text: String) async {
         await work {
             let offer = try PairingOffer(text: text)
             let inbox = try EnclaveKey.background(named: SavedItem.inbox)
-            let approval = try EnclaveKey.biometric()
-            try KeychainStore.write(approval.dataRepresentation, SavedItem.approval)
+            let mlkem = try EnclaveMLKEM.saved()
+            // A new Mac gets this iPhone's vault, which only the key of today opens.
+            let saved = store.vault == nil ? nil : try KeychainStore.read(SavedItem.approval)
+            let approval = try saved.map { try EnclaveKey(dataRepresentation: $0) } ?? .biometric()
             let phone = PairedPhone(
                 name: UIDevice.current.name, inboxKey: inbox.publicKey, approvalKey: approval.publicKey,
-                mlkemKey: try EnclaveMLKEM.saved().publicKey)
+                mlkemKey: mlkem.publicKey, vaultID: store.vault?.id)
             try await self.mailbox.prepare()
             try await self.mailbox.put(phone.sealed(for: offer), .pairing, offer.id)
-            _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
-            try await self.mailbox.subscribe()
-            try KeychainStore.write(offer.macKey, SavedItem.mac)
             let macKey = try DevicePublicKey(x963Representation: offer.macKey)
-            self.macKey = macKey
+            let waiting = Task { try await self.finishPairing(offer, phone, approval, EnclavePair(p256: inbox, mlkem: mlkem), macKey) }
+            self.pairing = waiting
             self.pairingCode = phone.confirmation(with: macKey)
+        }
+        guard let pairing else { return }
+        do { try await pairing.value } catch is CancellationError {} catch { failure = error.localizedDescription }
+        self.pairing = nil
+        pairingCode = nil
+    }
+
+    func cancelPairing() { pairing?.cancel() }
+
+    private func finishPairing(
+        _ offer: PairingOffer, _ phone: PairedPhone, _ approval: EnclaveKey, _ inbox: EnclavePair, _ macKey: DevicePublicKey
+    ) async throws {
+        let end = Date.now + 600
+        var box: Sealed?
+        while box == nil {
+            try Task.checkCancellation()
+            guard Date.now < end else { throw SealwaxError.expired }
+            try await Task.sleep(for: .seconds(2))
+            box = try? await mailbox.get(Sealed.self, .welcome, offer.id)
+        }
+        let welcome = try Welcome.open(box!, offer: offer, inboxKey: inbox, channel: phone.channel)
+        if welcome.vault == nil {
+            guard let vault = store.vault else { throw SealwaxError.notConnected }
+            let grant = try welcome.grant(vault, for: offer, from: inbox, channel: phone.channel)
+            try await Mailbox.persist { [mailbox] in try await mailbox.put(grant, .grant, offer.id) }
+        }
+        try KeychainStore.write(approval.dataRepresentation, SavedItem.approval)
+        try KeychainStore.write(phone.channel, SavedItem.channel)
+        if let vault = welcome.vault { try store.join(vault, key: phone.approval) }
+        try KeychainStore.write(offer.macKey, SavedItem.mac)
+        channel = phone.channel
+        self.macKey = macKey
+        try? await mailbox.delete(.welcome, offer.id)
+        _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+        try await mailbox.subscribe()
+    }
+
+    // MARK: Vault
+
+    func unlock(_ reason: String, _ body: (EnclavePair) throws -> Void) async throws {
+        try await DeviceUnlock.unlock(SavedItem.approval, reason: reason) { try body($0) }
+    }
+
+    /// Lets the Mac open what this iPhone can.
+    func unlockForMac() async {
+        await work {
+            try await self.unlock("Let your Mac open every secret") { key in try self.store.change { try $0.relock(with: key) } }
+        }
+    }
+
+    /// For when iOS dropped the key because Face ID was changed. The Mac must then unlock every secret for it.
+    func renewFaceID() async {
+        await work {
+            let key = try DeviceUnlock.makeKey(SavedItem.approval)
+            try self.store.change { $0.setKey(key, of: .phone) }
         }
     }
 
@@ -71,7 +138,7 @@ final class Approver {
         #if DEBUG
         if Demo.current != nil { return }
         #endif
-        guard let macKey else { return }
+        guard let macKey, let channel else { return }
         do {
             // Repairs notifications if iCloud lost them, or after a move to another iCloud environment.
             // Not before the requests, which someone is waiting for.
@@ -90,11 +157,18 @@ final class Approver {
             let waiting = try await mailbox.requests()
             removeNotifications(shown, except: Set(waiting.map(\.id)))
             requests = waiting
-                .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey) }
+                .compactMap { try? IncomingRequest($0.box, id: $0.id, inboxKey: inbox, macKey: macKey, channel: channel) }
                 .filter { $0.request.expiresAt > .now && !answered.contains($0.id) }
                 .sorted { $0.request.createdAt < $1.request.createdAt }
             problem = nil
             hasLoaded = true
+            // After the requests, which someone is waiting for.
+            if ContinuousClock.now - lastSync > .seconds(20) {
+                lastSync = .now
+                Task {
+                    do { try await store.sync() } catch SealwaxError.otherVault { problem = SealwaxError.otherVault.errorDescription } catch {}
+                }
+            }
         } catch is CancellationError {
         } catch { problem = error.localizedDescription }
     }
@@ -114,18 +188,12 @@ final class Approver {
 
     func approve(_ incoming: IncomingRequest) async {
         await answer(incoming, approved: true) {
-            guard let saved = try KeychainStore.read(SavedItem.approval) else { throw SealwaxError.notPaired }
-            // One Face ID check covers this approval only: the context is thrown away afterwards.
-            let context = LAContext()
-            defer { context.invalidate() }
+            if let vault = self.store.vault { try incoming.check(against: vault) }
             // Asked while Face ID is on screen, so that a dead connection is replaced before the answer needs it.
             async let stillWaiting = self.isStillWaiting(incoming.id)
-            try await context.evaluateAccessControl(
-                EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
-                localizedReason: "Use \(incoming.request.summary) for: \(incoming.request.shortCommand)")
-            let key = try EnclavePair(
-                p256: EnclaveKey(dataRepresentation: saved, authenticationContext: context), mlkem: .saved())
-            let answer = try incoming.approve(with: key)
+            let answer = try await DeviceUnlock.unlock(
+                SavedItem.approval, reason: "Use \(incoming.request.summary) for: \(incoming.request.shortCommand)"
+            ) { try incoming.approve(with: $0) }
             try await self.send(answer, to: incoming, if: stillWaiting)
         }
     }

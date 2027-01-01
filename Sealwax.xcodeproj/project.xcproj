@@ -61,12 +61,6 @@
           "name": "Embed sealwax",
           "bundle-base-path": "root",
           "relative-path": "Contents/Helpers",
-        }, {
-          "kind": "script",
-          "name": "Build sealwax-secrets",
-          "run-on-every-build": true,
-          "shell": "/bin/sh",
-          "script": "\"$SRCROOT/Helper/build.sh\"\n",
         },
       ],
       "package-product-members": [

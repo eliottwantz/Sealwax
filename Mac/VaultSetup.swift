@@ -1,0 +1,135 @@
+import SealwaxKit
+import SwiftUI
+
+/// Creates the vault, or brings back the one from the iPhone or iCloud.
+struct VaultSetup: View {
+    let broker: Broker
+    let problem: String?
+    @State private var step = Step.start
+    @State private var typed = ""
+    @State private var replacing = false
+    @State private var failure: String?
+    @State private var busy = false
+
+    private enum Step {
+        case start, existing, enter
+        case show(RecoveryKey)
+        /// Two groups to type back, which proves that it was written down.
+        case check(RecoveryKey, [Int])
+    }
+
+    var body: some View {
+        Group {
+            switch step {
+            case .start:
+                SetupPage(
+                    title: "Create your vault",
+                    text: "Your secrets are kept on this Mac, on your iPhone and encrypted in iCloud. Each use needs Touch ID or Face ID.",
+                    problem: failure ?? problem
+                ) {
+                    VStack(spacing: 14) {
+                        Button { Task { await begin() } } label: { BusyLabel(title: "Create Vault", busy: busy) }
+                            .buttonStyle(MainButtonStyle()).disabled(busy).frame(width: 240)
+                        Button("I already have one") { step = .existing }.buttonStyle(.link)
+                    }
+                }
+            case .existing:
+                SetupPage(
+                    title: "Bring back your vault", text: "Your iPhone can give it to this Mac. If you lost both devices, use your recovery key.",
+                    problem: failure ?? problem
+                ) {
+                    VStack(spacing: 12) {
+                        Button("Use My iPhone") { Task { await broker.pair() } }.buttonStyle(MainButtonStyle())
+                        Button("Use the Recovery Key") { step = .enter }.buttonStyle(QuietButtonStyle())
+                        Button("Back") { step = .start }.buttonStyle(.link)
+                    }
+                    .frame(width: 260)
+                }
+            case .enter:
+                SetupPage(title: "Enter your recovery key", text: "All 14 groups. Spaces and capital letters don't matter.", problem: failure) {
+                    VStack(spacing: 14) {
+                        TextField("Recovery key", text: $typed, axis: .vertical).lineLimit(3...4).font(.body.monospaced())
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                        Button { Task { await recover() } } label: { BusyLabel(title: "Recover", busy: busy) }
+                            .buttonStyle(MainButtonStyle()).disabled(typed.isEmpty || busy)
+                        Button("Back") { (step, failure, typed) = (.existing, nil, "") }.buttonStyle(.link)
+                    }
+                }
+            case .show(let key):
+                SetupPage(
+                    title: "Your recovery key",
+                    text: "Write it on paper and keep it somewhere safe. It opens everything without Face ID, and it's shown only now.",
+                    problem: nil
+                ) {
+                    VStack(spacing: 20) {
+                        RecoveryGrid(groups: key.groups)
+                        Button("I Wrote It Down") {
+                            step = .check(key, Array((0..<14).shuffled().prefix(2)).sorted())
+                        }
+                        .buttonStyle(MainButtonStyle())
+                    }
+                }
+            case .check(let key, let places):
+                SetupPage(
+                    title: "Check your paper", text: "Type groups \(places[0] + 1) and \(places[1] + 1).", problem: failure
+                ) {
+                    VStack(spacing: 14) {
+                        TextField("Two groups", text: $typed).font(.title2.monospaced()).multilineTextAlignment(.center)
+                            .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                        Button { Task { await create(key, places) } } label: { BusyLabel(title: "Create Vault", busy: busy) }
+                            .buttonStyle(MainButtonStyle()).disabled(busy || typed.isEmpty)
+                        Button("Show the Key Again") { (step, failure, typed) = (.show(key), nil, "") }.buttonStyle(.link)
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Replace the vault in iCloud?", isPresented: $replacing) {
+            Button("Replace It", role: .destructive) { step = .show(RecoveryKey()) }
+        } message: {
+            Text("iCloud already has a vault. Its secrets will be lost unless another device still has them. To keep them, choose “I already have one”.")
+        }
+    }
+
+    private func attempt(_ body: () async throws -> Void) async {
+        busy = true
+        defer { busy = false }
+        failure = nil
+        do { try await body() } catch { failure = error.localizedDescription }
+    }
+
+    private func begin() async {
+        await attempt { if try await broker.store.hasCloudVault() { replacing = true } else { step = .show(RecoveryKey()) } }
+    }
+
+    private func create(_ key: RecoveryKey, _ places: [Int]) async {
+        let entered = typed.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        guard entered == places.map({ key.groups[$0] }).joined() else {
+            failure = "That isn't what the key says. Check your paper."
+            return
+        }
+        await attempt { try await broker.createVault(key) }
+    }
+
+    private func recover() async {
+        await attempt { try await broker.recoverVault(RecoveryKey(text: typed)) }
+    }
+}
+
+private struct RecoveryGrid: View {
+    let groups: [String]
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                HStack(spacing: 8) {
+                    Text("\(index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 18, alignment: .trailing)
+                    Text(group).font(.title3.monospaced().weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(18)
+        .background(.fill.tertiary, in: .rect(cornerRadius: 14))
+    }
+}

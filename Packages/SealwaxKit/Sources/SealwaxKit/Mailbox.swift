@@ -3,7 +3,7 @@ import Foundation
 
 /// Carries sealed messages between the devices through the user's private iCloud database.
 public struct Mailbox: Sendable {
-    public enum Kind: String, Sendable { case pairing, request, answer }
+    public enum Kind: String, Sendable { case pairing, welcome, grant, request, answer }
 
     public static let shownRequestKey = "sealwax-request"
     static let recordType = "Message"
@@ -23,7 +23,7 @@ public struct Mailbox: Sendable {
 
     /// Someone is waiting. On some networks iCloud's connections go silent, and by default each would be given a whole
     /// minute, so this gives up early and tries again on what is then usually a working connection.
-    private func quickly<T: Sendable>(
+    func quickly<T: Sendable>(
         _ body: @Sendable (CKDatabase) async throws -> T
     ) async throws -> T {
         func attempt(_ timeout: TimeInterval) async throws -> T {

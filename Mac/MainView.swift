@@ -5,10 +5,10 @@ import SwiftUI
 struct MainView: View {
     let broker: Broker
     @Bindable var updates: Updates
-    @State private var token = ""
     @State private var installation = Installation()
     @State private var removingPhone = false
-    @State private var disconnecting = false
+    @State private var renewing = false
+    @State private var skipsPhone = false
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -21,27 +21,34 @@ struct MainView: View {
                 }
             } else if let candidate = broker.candidate {
                 SetupPage(
-                    title: "Is this your iPhone?", text: "Your iPhone must show the same number.", problem: problem
+                    title: "Is this your iPhone?", text: broker.candidateHasOtherVault
+                        ? "Your iPhone must show the same number. It also has another vault, which this Mac's will replace."
+                        : "Your iPhone must show the same number.", problem: problem
                 ) {
                     VStack(spacing: 18) {
                         Text(candidate.code).font(.system(size: 44, weight: .semibold).monospacedDigit())
                             .textSelection(.enabled)
                         HStack(spacing: 12) {
-                            Button("Different Number") { broker.confirmPhone(false) }.buttonStyle(QuietButtonStyle())
-                            Button("Same Number") { broker.confirmPhone(true) }.buttonStyle(MainButtonStyle())
+                            Button("Different Number") { Task { await broker.confirmPhone(false) } }.buttonStyle(QuietButtonStyle())
+                            Button("Same Number") { Task { await broker.confirmPhone(true) } }.buttonStyle(MainButtonStyle())
                         }
                     }
                 }
-            } else if broker.access != nil {
+            } else if broker.joining {
+                SetupPage(title: "Getting your vault", text: "Keep Sealwax open on your iPhone.", problem: problem) { ProgressView() }
+            } else if broker.vault == nil {
+                VaultSetup(broker: broker, problem: problem)
+            } else if broker.phone != nil || skipsPhone {
                 settings
-            } else if broker.phone != nil {
-                connect
             } else {
                 SetupPage(
                     title: "Pair your iPhone", text: "Commands can use your secrets only after you approve them, here or on your iPhone.",
                     problem: problem
                 ) {
-                    Button("Show Pairing Code") { Task { await broker.pair() } }.buttonStyle(MainButtonStyle()).frame(width: 240)
+                    VStack(spacing: 14) {
+                        Button("Show Pairing Code") { Task { await broker.pair() } }.buttonStyle(MainButtonStyle()).frame(width: 240)
+                        if broker.hasTouchID { Button("Not Now") { skipsPhone = true }.buttonStyle(.link) }
+                    }
                 }
             }
         }
@@ -50,34 +57,16 @@ struct MainView: View {
         .confirmationDialog("Remove this iPhone?", isPresented: $removingPhone) {
             Button("Remove iPhone", role: .destructive) { broker.removePhone() }
         } message: {
-            Text("It can no longer approve anything, and waiting requests are denied. Touch ID on this Mac keeps working.")
+            Text("It can no longer approve anything or see changes to your vault, and waiting requests are denied. Touch ID on this Mac keeps working.")
         }
-        .confirmationDialog("Delete the 1Password token?", isPresented: $disconnecting) {
-            Button("Delete Token", role: .destructive) { broker.disconnect() }
+        .confirmationDialog("Make a new Touch ID key?", isPresented: $renewing) {
+            Button("Make New Key") { Task { await broker.renewTouchID() } }
         } message: {
-            Text("Sealwax can't use any secret until you connect again, and waiting requests are denied. The token itself stays valid until you delete the service account in 1Password.")
+            Text("macOS drops the key when a fingerprint is added or removed. Until you allow the new one on your iPhone, this Mac can't open any secret.")
         }
     }
 
     private var problem: String? { broker.problem ?? installation.problem }
-
-    private var connect: some View {
-        SetupPage(
-            title: "Connect 1Password",
-            text: "Paste the token of a service account that can only read the Sealwax vault. It's locked with Face ID and Touch ID, and can't be shown again.",
-            problem: problem
-        ) {
-            VStack(spacing: 14) {
-                SecureField("Service account token", text: $token).textFieldStyle(.roundedBorder)
-                Button("Connect 1Password") {
-                    broker.connect(token: token)
-                    token = ""
-                }
-                .buttonStyle(MainButtonStyle()).disabled(token.isEmpty)
-                Button("Remove iPhone…") { removingPhone = true }.buttonStyle(.link)
-            }
-        }
-    }
 
     private var settings: some View {
         VStack(spacing: 0) {
@@ -105,16 +94,30 @@ struct MainView: View {
                             Button("Pair…") { Task { await broker.pair() } }
                         } label: {
                             Text("iPhone")
-                            Text("Not paired. After pairing, connect 1Password again.")
+                            Text("Not paired")
+                        }
+                    }
+                    if broker.phone != nil, broker.vault?.canUnlockMore(with: .mac) == true {
+                        LabeledContent {
+                            Button("Allow…") { Task { await broker.unlockForPhone() } }
+                        } label: {
+                            Text("Your iPhone can't open every secret")
+                            Text("Allow it once with Touch ID.")
                         }
                     }
                     LabeledContent {
-                        Button("Delete Token…") { disconnecting = true }
+                        Button("Show") { openWindow(id: "secrets") }
                     } label: {
-                        Text("1Password")
-                        Text(
-                            broker.access?.opensWithTouchID == true
-                                ? "Connected" : "Connected without Touch ID. To add it, delete the token and connect again.")
+                        Text("Secrets")
+                        Text("\(broker.vault?.secrets.count ?? 0) in your vault")
+                    }
+                    if broker.hasTouchID, broker.phone != nil {
+                        LabeledContent {
+                            Button("New Key…") { renewing = true }
+                        } label: {
+                            Text("Touch ID")
+                            Text("Only needed after a fingerprint was added.")
+                        }
                     }
                 }
                 Section {
@@ -155,7 +158,7 @@ struct MainView: View {
     }
 
     private var approvers: String {
-        switch (broker.phone != nil, broker.access?.opensWithTouchID == true) {
+        switch (broker.phone != nil, broker.hasTouchID) {
         case (true, true): "Approve with Touch ID or on your iPhone"
         case (true, false): "Approve on your iPhone"
         default: "Approve with Touch ID"
@@ -163,7 +166,7 @@ struct MainView: View {
     }
 }
 
-private struct SetupPage<Content: View>: View {
+struct SetupPage<Content: View>: View {
     let title: LocalizedStringKey
     let text: LocalizedStringKey
     let problem: String?

@@ -1,53 +1,24 @@
 import CryptoKit
 import Foundation
 
-/// A secret at rest. Its key is sealed to each device's approval key, which works only after Face ID or Touch ID.
-public struct VaultItem: Codable, Sendable {
-    public var name: String
-    var value: Data
-    /// Opened by the phone.
-    var wrappedKey: Sealed
-    /// Opened by this Mac's Touch ID. Missing when the Mac had no Touch ID, or the item is from an older version.
-    var macWrappedKey: Sealed?
-    public var opensWithTouchID: Bool { macWrappedKey != nil }
-
-    public init(name: String, secret: Data, approvalKey: HybridPublicKey, macApprovalKey: HybridPublicKey? = nil) throws {
-        let key = SymmetricKey(size: .bits256)
-        self.name = name
-        value = try AES.GCM.seal(secret, using: key, authenticating: Data(name.utf8)).combined!
-        let raw = key.withUnsafeBytes { Data($0) }, context = Data(name.utf8)
-        wrappedKey = try Sealing.seal(raw, to: approvalKey, for: .item, context: context)
-        macWrappedKey = try macApprovalKey.map { try Sealing.seal(raw, to: $0, for: .item, context: context) }
-    }
-
-    func open(with key: Data) throws -> Data {
-        try AES.GCM.open(.init(combined: value), using: SymmetricKey(data: key), authenticating: Data(name.utf8))
-    }
-}
-
 /// One secret, and how it gets to the command: in an environment variable, or on standard input when there is none.
 public struct SecretUse: Codable, Sendable, Hashable {
-    static let vault = "op://Sealwax/"
     public var variable: String?
-    /// The 1Password reference, such as `op://Sealwax/Item/field`.
-    public var reference: String
+    /// The secret's name in the vault.
+    public var name: String
 
-    public init(variable: String?, reference: String) {
+    /// The history of earlier versions has 1Password references under this name.
+    private enum CodingKeys: String, CodingKey { case variable, name = "reference" }
+
+    public init(variable: String?, name: String) {
         self.variable = variable
-        self.reference = reference
+        self.name = name
     }
 
-    /// The reference without the vault, which is always the same.
-    public var name: String {
-        Visible.text(reference.hasPrefix(Self.vault) ? String(reference.dropFirst(Self.vault.count)) : reference)
-    }
-
-    /// Refuses other vaults, hidden characters, bad variable names and a variable that is set twice.
+    /// Refuses bad variable names and a variable that is set twice.
     public static func check(_ secrets: [SecretUse]) throws {
         guard (1...20).contains(secrets.count) else { throw SealwaxError.badSecrets("Ask for 1 to 20 secrets.") }
         for secret in secrets {
-            guard secret.reference.hasPrefix(vault), !secret.reference.unicodeScalars.contains(where: Visible.isHidden)
-            else { throw SealwaxError.badReference(Visible.text(secret.reference)) }
             guard let variable = secret.variable else { continue }
             guard isVariableName(variable) else {
                 throw SealwaxError.badSecrets("Not a variable name: \(Visible.text(variable))")
@@ -105,13 +76,12 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var environment: [String: String]
     /// The program and the files named in its arguments. They must be unchanged when the command starts.
     public var files: [FileFingerprint]
-    /// The name of the vault item that `wrappedKey` opens.
-    var itemName: String
-    var wrappedKey: Sealed
+    /// What the iPhone needs for each of these secrets, once. Nothing for the others in the vault.
+    var keys: [LockedKey]
     var replyKey: HybridPublicKey
 
     /// Such as "Item/field" or "3 secrets".
-    public var summary: String { secrets.count == 1 ? secrets[0].name : "\(secrets.count) secrets" }
+    public var summary: String { secrets.count == 1 ? Visible.text(secrets[0].name) : "\(secrets.count) secrets" }
 
     /// The command as a shell would take it: added variables, then the program and its arguments. Everything that could
     /// mislead is spelled out. Line breaks and tabs stay, so that a script can be read.
@@ -129,58 +99,75 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     }
 }
 
+/// The locked key of one secret. The lock also covers the header, so the name is the true one.
+struct LockedKey: Codable, Sendable {
+    var header: Data
+    var box: Sealed
+}
+
 /// The Mac's side of one request. `replyKey` exists only for this request, so an answer works once.
 public struct OutgoingRequest<P: HPKEDiffieHellmanPrivateKey & Sendable, M: KEMPrivateKey>: Sendable
 where P.PublicKey == DevicePublicKey, M.PublicKey == MLKEM768.PublicKey {
     public let request: AccessRequest
-    let item: VaultItem
+    /// Each secret of the request once.
+    let items: [VaultSecret]
     let bytes: Data
     let replyKey: HybridKey<P, M>
 
     public init(
-        item: VaultItem, secrets: [SecretUse], command: [String], directory: String,
+        vault: Vault, secrets: [SecretUse], command: [String], directory: String,
         environment: [String: String] = [:], files: [FileFingerprint] = [], macName: String, lifetime: TimeInterval,
         replyKey: HybridKey<P, M>, now: Date = .now
     ) throws {
+        items = try secrets.map(\.name).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }.map(vault.secret)
+        // Without a lock for the iPhone, only this Mac can approve.
+        let phone = vault.key(of: .phone)
+        let keys = items.compactMap { item in phone.flatMap(item.lock).map { LockedKey(header: item.headerBytes, box: $0) } }
         request = AccessRequest(
             id: UUID(), createdAt: now, expiresAt: now + lifetime, macName: macName, secrets: secrets,
-            command: command, directory: directory, environment: environment, files: files, itemName: item.name, wrappedKey: item.wrappedKey,
-            replyKey: replyKey.publicKey)
-        self.item = item
+            command: command, directory: directory, environment: environment, files: files,
+            keys: keys, replyKey: replyKey.publicKey)
         self.replyKey = replyKey
         bytes = try JSONEncoder().encode(request)
     }
 
+    /// Whether the iPhone could open every secret of this request.
+    public var phoneCanApprove: Bool { request.keys.count == items.count }
+
     public func sealed<K: HPKEDiffieHellmanPrivateKey>(from macKey: K, to phone: PairedPhone) throws -> Sealed
     where K.PublicKey == DevicePublicKey {
         try Sealing.seal(
-            bytes, to: phone.inbox, from: macKey, for: .request,
+            bytes, to: phone.inbox, from: macKey, channel: phone.channel, for: .request,
             context: Data(request.id.uuidString.utf8))
     }
 
-    /// Returns the secret after an approval on this Mac. `approvalKey` must already be unlocked with Touch ID.
-    public func secret<A, B>(approvedWith approvalKey: HybridKey<A, B>, now: Date = .now) throws -> Data {
-        guard now < request.expiresAt else { throw SealwaxError.expired }
-        guard let wrapped = item.macWrappedKey else { throw SealwaxError.noTouchID }
-        return try item.open(
-            with: Sealing.open(wrapped, with: approvalKey, for: .item, context: Data(item.name.utf8)))
+    private func open(_ keys: [Data]) throws -> [String: Data] {
+        guard keys.count == items.count else { throw SealwaxError.protocolError }
+        return try Dictionary(uniqueKeysWithValues: zip(items, keys).map { ($0.header.name, try $0.open(key: $1)) })
     }
 
-    /// Returns the secret if the phone approved. Throws `denied` if it said no, or another error if the answer is forged.
-    public func secret(from answer: Answer, phone: PairedPhone, now: Date = .now) throws -> Data {
+    /// Returns the secrets by name after an approval on this Mac. `approvalKey` must already be unlocked with Touch ID.
+    public func secrets<A, B>(approvedWith approvalKey: HybridKey<A, B>, now: Date = .now) throws -> [String: Data] {
+        guard now < request.expiresAt else { throw SealwaxError.expired }
+        return try open(items.map { try $0.key(with: approvalKey) })
+    }
+
+    /// Returns the secrets by name if the phone approved. Throws `denied` if it said no, or another error if the answer
+    /// is forged.
+    public func secrets(from answer: Answer, phone: PairedPhone, approvalKey: HybridPublicKey, now: Date = .now) throws -> [String: Data] {
         guard now < request.expiresAt else { throw SealwaxError.expired }
         let context = Data(SHA256.hash(data: bytes))
         switch answer {
         case .denied(let box):
             _ = try Sealing.open(
-                box, with: replyKey, from: DevicePublicKey(x963Representation: phone.inboxKey), for: .denial,
+                box, with: replyKey, from: DevicePublicKey(x963Representation: phone.inboxKey), channel: phone.channel, for: .denial,
                 context: context)
             throw SealwaxError.denied
         case .approved(let box):
-            let key = try Sealing.open(
-                box, with: replyKey, from: DevicePublicKey(x963Representation: phone.approvalKey), for: .approval,
+            let keys = try Sealing.open(
+                box, with: replyKey, from: DevicePublicKey(x963Representation: approvalKey.p256), channel: phone.channel, for: .approval,
                 context: context)
-            return try item.open(with: key)
+            return try open(JSONDecoder().decode([Data].self, from: keys))
         }
     }
 }
@@ -194,27 +181,42 @@ public enum Answer: Codable, Sendable {
 public struct IncomingRequest: Sendable, Identifiable {
     public let request: AccessRequest
     let bytes: Data
+    private let channel: Data
     public var id: UUID { request.id }
 
-    public init<P, M>(_ box: Sealed, id: UUID, inboxKey: HybridKey<P, M>, macKey: DevicePublicKey) throws {
-        bytes = try Sealing.open(box, with: inboxKey, from: macKey, for: .request, context: Data(id.uuidString.utf8))
+    public init<P, M>(_ box: Sealed, id: UUID, inboxKey: HybridKey<P, M>, macKey: DevicePublicKey, channel: Data) throws {
+        self.channel = channel
+        bytes = try Sealing.open(box, with: inboxKey, from: macKey, channel: channel, for: .request, context: Data(id.uuidString.utf8))
         request = try JSONDecoder().decode(AccessRequest.self, from: bytes)
-        guard request.id == id else { throw SealwaxError.protocolError }
+        // The keys must be for the secrets on screen and no others.
+        let names = try request.keys.map { try JSONDecoder().decode(SecretHeader.self, from: $0.header).name }
+        guard request.id == id, Set(names) == Set(request.secrets.map(\.name)), Set(names).count == names.count else {
+            throw SealwaxError.protocolError
+        }
+    }
+
+    /// Refuses an older version of a secret than this phone knows.
+    public func check(against vault: Vault) throws {
+        for key in request.keys {
+            let header = try JSONDecoder().decode(SecretHeader.self, from: key.header)
+            if let known = vault.records.first(where: { $0.id == header.id })?.header, known.revision > header.revision {
+                throw SealwaxError.oldSecret(Visible.text(header.name))
+            }
+        }
     }
 
     /// `approvalKey` must already be unlocked with Face ID.
     public func approve<P, M>(with approvalKey: HybridKey<P, M>, now: Date = .now) throws -> Answer {
         guard now < request.expiresAt else { throw SealwaxError.expired }
-        let key = try Sealing.open(
-            request.wrappedKey, with: approvalKey, for: .item, context: Data(request.itemName.utf8))
+        let keys = try request.keys.map { try VaultSecret.openLock($0.box, $0.header, with: approvalKey) }
         return .approved(try Sealing.seal(
-            key, to: request.replyKey, from: approvalKey.p256, for: .approval,
+            JSONEncoder().encode(keys), to: request.replyKey, from: approvalKey.p256, channel: channel, for: .approval,
             context: Data(SHA256.hash(data: bytes))))
     }
 
     public func deny<P, M>(with inboxKey: HybridKey<P, M>) throws -> Answer {
         .denied(try Sealing.seal(
-            Data(), to: request.replyKey, from: inboxKey.p256, for: .denial,
+            Data(), to: request.replyKey, from: inboxKey.p256, channel: channel, for: .denial,
             context: Data(SHA256.hash(data: bytes))))
     }
 }

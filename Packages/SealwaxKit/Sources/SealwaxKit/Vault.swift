@@ -111,14 +111,31 @@ extension HybridPublicKey {
     }
 }
 
+public enum VaultDevice: String, Codable, Sendable, CaseIterable {
+    case mac, phone
+    public var other: VaultDevice { self == .mac ? .phone : .mac }
+}
+
+/// One device's approval key.
+struct Member: Codable, Sendable, Equatable {
+    struct Offer: Codable, Sendable, Equatable {
+        var key: HybridPublicKey
+        var revision: Int
+    }
+    var key: HybridPublicKey?
+    var revision = 0
+    /// Sent by that device, and not yet allowed here.
+    var offered: Offer?
+}
+
 /// All secrets and who can open them. Every device has a whole copy.
 public struct Vault: Codable, Sendable, Equatable {
     /// Hides the vault from iCloud, and proves that a device of this vault wrote a record. It opens no secret.
     private(set) var cloudKey: Data
     public private(set) var recovery: HybridPublicKey
-    /// Missing without Touch ID.
-    public var mac: HybridPublicKey?
-    public var phone: HybridPublicKey?
+    /// True until this vault has replaced the one in iCloud.
+    var claimsCloud = true
+    private var mac = Member(), phone = Member()
     private var all: [UUID: VaultSecret] = [:]
 
     public init(recovery: HybridPublicKey) {
@@ -135,7 +152,42 @@ public struct Vault: Codable, Sendable, Equatable {
     /// Tells two vaults apart without giving anything away.
     public var id: Data { Data(SHA256.hash(data: Data("sealwax/vault/id/".utf8) + cloudKey).prefix(16)) }
 
-    private var recipients: [HybridPublicKey] { [mac, phone].compactMap(\.self) + [recovery] }
+    private var recipients: [HybridPublicKey] { [mac.key, phone.key].compactMap(\.self) + [recovery] }
+
+    // MARK: Devices
+
+    /// The approval key of one device. Nil without one, such as on a Mac without Touch ID.
+    public func key(of device: VaultDevice) -> HybridPublicKey? { self[device].key }
+
+    subscript(device: VaultDevice) -> Member {
+        get { device == .mac ? mac : phone }
+        set { if device == .mac { mac = newValue } else { phone = newValue } }
+    }
+
+    /// For this device's own key, and for one that the user just compared while pairing.
+    public mutating func setKey(_ key: HybridPublicKey?, of device: VaultDevice) {
+        guard self[device].key != key else { return }
+        self[device] = Member(key: key, revision: self[device].revision + 1)
+    }
+
+    /// A new key that the other device sent through iCloud gets nothing until the user allows it here.
+    mutating func offer(_ member: Member, of device: VaultDevice) {
+        guard member.revision > self[device].revision, let key = member.key, key != self[device].key else { return }
+        self[device].offered = Member.Offer(key: key, revision: member.revision)
+    }
+
+    /// Whether the other device has a new key, or lacks a lock that this device could make.
+    public func canUnlockMore(with device: VaultDevice) -> Bool {
+        self[device.other].offered != nil || !missingLocks(openedBy: self[device].key).isEmpty
+    }
+
+    /// What a device needs to join. It holds no secret.
+    public var invitation: Vault {
+        var copy = self
+        copy.all = [:]
+        copy.claimsCloud = false
+        return copy
+    }
 
     /// By name. Without the deleted ones.
     public var secrets: [VaultSecret] {
@@ -229,8 +281,12 @@ public struct Vault: Codable, Sendable, Equatable {
         }
     }
 
-    /// Opens the key of every secret that `device` can open, and locks it for the devices of today only.
+    /// Accepts the other device's new key. Opens the key of every secret that `device` can open, and locks it for the
+    /// devices of today only.
     public mutating func relock<P, M>(with device: HybridKey<P, M>) throws {
+        for name in VaultDevice.allCases {
+            if let offer = self[name].offered { self[name] = Member(key: offer.key, revision: offer.revision) }
+        }
         for secret in secrets where secret.isLocked(for: device.publicKey) {
             all[secret.id] = try secret.relocked(with: device, for: recipients)
         }
@@ -243,22 +299,27 @@ public struct Vault: Codable, Sendable, Equatable {
         for other in others where all[other.id].map(other.isNewer) ?? true { all[other.id] = other }
     }
 
-    func sealedForCloud(_ secret: VaultSecret) throws -> Data {
-        try AES.GCM.seal(JSONEncoder().encode(secret), using: SymmetricKey(data: cloudKey), authenticating: Self.context(secret.id)).combined!
+    func sealedForCloud(_ secret: VaultSecret) throws -> Data { try sealedForCloud(secret, as: secret.id.uuidString) }
+
+    func sealedForCloud(_ value: some Encodable, as name: String) throws -> Data {
+        try AES.GCM.seal(JSONEncoder().encode(value), using: SymmetricKey(data: cloudKey), authenticating: Self.context(name)).combined!
+    }
+
+    func openFromCloud<T: Decodable>(_ type: T.Type, _ data: Data, as name: String) throws -> T {
+        try JSONDecoder().decode(
+            type, from: AES.GCM.open(.init(combined: data), using: SymmetricKey(data: cloudKey), authenticating: Self.context(name)))
     }
 
     func openFromCloud(_ data: Data, id: UUID) throws -> VaultSecret {
-        let secret = try JSONDecoder().decode(
-            VaultSecret.self,
-            from: AES.GCM.open(.init(combined: data), using: SymmetricKey(data: cloudKey), authenticating: Self.context(id)))
+        let secret = try openFromCloud(VaultSecret.self, data, as: id.uuidString)
         guard secret.id == id else { throw SealwaxError.protocolError }
         return secret
     }
 
-    private static func context(_ id: UUID) -> Data { Data("sealwax/vault/1/\(id.uuidString)".utf8) }
+    private static func context(_ name: String) -> Data { Data("sealwax/vault/1/\(name)".utf8) }
 
     /// After a device was lost. What that device still knows can't write to this vault anymore.
-    mutating func changeCloudKey() { cloudKey = Self.newKey() }
+    mutating func changeCloudKey() { (cloudKey, claimsCloud) = (Self.newKey(), true) }
 
     /// Lets the recovery key read the vault from iCloud.
     func sealedCloudKey() throws -> Sealed {

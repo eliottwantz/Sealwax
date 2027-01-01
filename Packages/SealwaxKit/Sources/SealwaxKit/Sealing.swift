@@ -5,9 +5,9 @@ public typealias DevicePublicKey = P256.KeyAgreement.PublicKey
 
 /// What a box is for. It is mixed into the encryption, so a box made for one purpose never opens as another.
 public enum Purpose: String, Sendable {
-    case pairing, approval, denial, item, recovery
+    case pairing, approval, denial, item, recovery, welcome, grant
     /// The number goes up when a device must not show a request that it doesn't fully understand.
-    case request = "request-3"
+    case request = "request-4"
 }
 
 /// A recipient's two public keys. Whoever records a box must break both P-256 and ML-KEM-768 to open it, so a quantum
@@ -87,26 +87,31 @@ public enum Sealing {
         return try recipient.open(box.ciphertext)
     }
 
-    /// Only the holder of `sender` could have made this box. That proof is P-256 only: it matters when the box is
-    /// opened, not years later.
+    /// Mixes the secret that both devices got while pairing into the ML-KEM secret.
+    private static func mix(_ shared: SymmetricKey, _ channel: Data) -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: shared, salt: channel, info: Data("sealwax/channel/1".utf8), outputByteCount: 32)
+    }
+
+    /// Only the paired device that holds `sender` and `channel` could have made this box. A quantum computer could find
+    /// `sender`, but not `channel`: it went from screen to camera, or encrypted with what did.
     public static func seal<K: HPKEDiffieHellmanPrivateKey>(
-        _ data: Data, to recipient: HybridPublicKey, from sender: K, for purpose: Purpose, context: Data
+        _ data: Data, to recipient: HybridPublicKey, from sender: K, channel: Data, for purpose: Purpose, context: Data
     ) throws -> Sealed where K.PublicKey == DevicePublicKey {
         let (key, kem) = try encapsulate(to: recipient)
         var hpke = try HPKE.Sender(
             recipientKey: key, ciphersuite: suite, info: info(purpose, context), authenticatedBy: sender,
-            presharedKey: kem.sharedSecret, presharedKeyIdentifier: kem.encapsulated)
+            presharedKey: mix(kem.sharedSecret, channel), presharedKeyIdentifier: kem.encapsulated)
         return Sealed(
             encapsulatedKey: hpke.encapsulatedKey, mlkemCiphertext: kem.encapsulated, ciphertext: try hpke.seal(data))
     }
 
     public static func open<P, M>(
-        _ box: Sealed, with key: HybridKey<P, M>, from sender: DevicePublicKey, for purpose: Purpose, context: Data
+        _ box: Sealed, with key: HybridKey<P, M>, from sender: DevicePublicKey, channel: Data, for purpose: Purpose, context: Data
     ) throws -> Data {
-        guard let encapsulated = box.mlkemCiphertext else { throw SealwaxError.protocolError }
+        guard channel.count == 32, let encapsulated = box.mlkemCiphertext else { throw SealwaxError.protocolError }
         var recipient = try HPKE.Recipient(
             privateKey: key.p256, ciphersuite: suite, info: info(purpose, context), encapsulatedKey: box.encapsulatedKey,
-            authenticatedBy: sender, presharedKey: key.mlkem.decapsulate(encapsulated),
+            authenticatedBy: sender, presharedKey: mix(key.mlkem.decapsulate(encapsulated), channel),
             presharedKeyIdentifier: encapsulated)
         return try recipient.open(box.ciphertext)
     }

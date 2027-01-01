@@ -2,11 +2,11 @@ import Foundation
 import SealwaxKit
 
 let usage = """
-    usage: sealwax run [--stdin op://Sealwax/Item/field] [--secret NAME=op://Sealwax/Item/field ...]
+    usage: sealwax run [--stdin SECRET] [--secret NAME=SECRET ...]
                        [--env NAME[=value] ...] -- command [arguments]
 
     Asks for approval on your iPhone and this Mac, then runs the command with each secret in its variable.
-    One approval covers all the secrets, once. Secrets are hidden in the command's output.
+    SECRET is a name from the vault in Sealwax. One approval covers all the secrets, once. Secrets are hidden in the command's output.
     No sealwax command shows a secret.
 
     --stdin gives the command one secret on its standard input instead, where other programs can't read it. Prefer it for
@@ -38,15 +38,15 @@ func parse(_ arguments: [String]) -> RunCommand {
             environment[parts[0]] = value
             continue
         }
-        if option == "--stdin", let reference = rest.popFirst() {
-            secrets.append(SecretUse(variable: nil, reference: reference))
+        if option == "--stdin", let name = rest.popFirst() {
+            secrets.append(SecretUse(variable: nil, name: name))
             continue
         }
         guard option == "--secret", let value = rest.popFirst(), let equals = value.firstIndex(of: "=") else {
             fail("invalid arguments\n\n" + usage, 64)
         }
         secrets.append(
-            SecretUse(variable: String(value[..<equals]), reference: String(value[equals...].dropFirst())))
+            SecretUse(variable: String(value[..<equals]), name: String(value[equals...].dropFirst())))
     }
     guard !rest.isEmpty else { fail("no command after --\n\n" + usage, 64) }
     do {

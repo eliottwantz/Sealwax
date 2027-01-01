@@ -9,10 +9,14 @@ import SealwaxKit
 @MainActor @Observable
 final class Broker {
     private(set) var phone: PairedPhone?
-    private(set) var access: VaultItem?
+    let store: VaultStore
+    var vault: Vault? { store.vault }
+    var hasTouchID: Bool { vault?.key(of: .mac) != nil }
     private(set) var offer: PairingOffer?
     /// An iPhone that answered the pairing code, until the user confirms that it's theirs.
-    private(set) var candidate: (phone: PairedPhone, code: String)?
+    private(set) var candidate: (phone: PairedPhone, code: String, offer: PairingOffer)?
+    /// True while the vault of a new iPhone is on its way.
+    private(set) var joining = false
     private(set) var problem: String?
     private(set) var waiting: [AccessRequest] = [] {
         didSet { if waiting.isEmpty != oldValue.isEmpty { onWaitingChange(!waiting.isEmpty) } }
@@ -25,6 +29,7 @@ final class Broker {
     private var deciders: [UUID: String] = [:]
     private var askedPhone: Set<UUID> = []
     let history: History
+    private var outgoing: [UUID: OutgoingRequest<EnclaveKey, EnclaveMLKEM>] = [:]
     private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
@@ -40,10 +45,10 @@ final class Broker {
         #if DEBUG
         if let demo = Demo.current {
             history = History(demo: demo.history)
-            phone = [.unpaired, .pairing, .confirm].contains(demo) ? nil : Demo.phone
-            access = [.unpaired, .pairing, .confirm, .connect].contains(demo) ? nil : Demo.access
+            phone = [.unpaired, .pairing, .confirm, .vault].contains(demo) ? nil : Demo.phone
+            store = VaultStore(demo: demo == .vault ? nil : Demo.sampleVault, .mac)
             offer = demo == .pairing ? PairingOffer(macKey: Demo.mac.publicKey) : nil
-            candidate = demo == .confirm ? (Demo.phone, Demo.phone.confirmation(with: Demo.mac.publicKey)) : nil
+            candidate = demo == .confirm ? (Demo.phone, Demo.phone.confirmation(with: Demo.mac.publicKey), PairingOffer(macKey: Demo.mac.publicKey)) : nil
             problem = demo.problem
             waiting = demo.requests.map(\.request)
             return
@@ -51,10 +56,15 @@ final class Broker {
         #endif
         history = History()
         SavedItem.deleteOld()
+        do { store = try VaultStore(.mac) } catch {
+            // Shown instead of a setup that would replace a vault that only can't be read now.
+            store = VaultStore(demo: nil, .mac)
+            problem = "The vault can't be read: \(error.localizedDescription)"
+            return
+        }
         do {
             identity = try EnclaveKey.background(named: SavedItem.macIdentity)
             phone = try KeychainStore.read(SavedItem.phone).map { try JSONDecoder().decode(PairedPhone.self, from: $0) }
-            access = try KeychainStore.read(SavedItem.token).map { try JSONDecoder().decode(VaultItem.self, from: $0) }
             try Connection.listen { connection in
                 guard let run = try? connection.receive(RunCommand.self) else { return }
                 let task = Task { await self.handle(run, connection) }
@@ -64,10 +74,13 @@ final class Broker {
         } catch { problem = error.localizedDescription }
         Log.write("started, locked=\(Log.locked)")
         Task {
-            if phone == nil, access == nil { await pair() } else {
-                do { try await mailbox.prepare(); Log.write("iCloud is ready") } catch {
-                    Log.write("iCloud: \(error)")
-                }
+            do { try await mailbox.prepare(); Log.write("iCloud is ready") } catch {
+                Log.write("iCloud: \(error)")
+            }
+            // The iPhone's changes. A request looks too, if it asks for a secret that isn't here.
+            while true {
+                try? await store.sync()
+                try? await Task.sleep(for: .seconds(60))
             }
         }
     }
@@ -102,7 +115,7 @@ final class Broker {
                 if let box = try await mailbox.get(Sealed.self, .pairing, offer.id) {
                     let phone = try PairedPhone.open(box, offer: offer, macKey: identity)
                     try? await mailbox.delete(.pairing, offer.id)
-                    candidate = (phone, phone.confirmation(with: identity.publicKey))
+                    candidate = (phone, phone.confirmation(with: identity.publicKey), offer)
                     return
                 }
                 try await Task.sleep(for: .seconds(2))
@@ -111,96 +124,126 @@ final class Broker {
         } catch { problem = error.localizedDescription }
     }
 
-    /// Uses the iPhone that answered, or forgets it if its screen shows another code.
-    func confirmPhone(_ matches: Bool) {
-        guard let candidate else { return }
-        self.candidate = nil
+    /// Whether the iPhone that answered has a vault that this Mac's would replace.
+    var candidateHasOtherVault: Bool { candidate?.phone.vaultID != nil && vault != nil && candidate?.phone.vaultID != vault?.id }
+
+    /// Uses the iPhone that answered, or forgets it if its screen shows another code. Only now does it get an answer.
+    func confirmPhone(_ matches: Bool) async {
+        guard let (phone, _, offer) = candidate, let identity else { return }
+        candidate = nil
         guard matches else {
             problem = "That wasn't your iPhone, so it wasn't paired. Show a new code and scan it again."
             Log.write("pairing refused")
             return
         }
+        guard vault != nil || phone.vaultID != nil else {
+            problem = "That iPhone has no vault."
+            return
+        }
         do {
-            try KeychainStore.write(JSONEncoder().encode(candidate.phone), SavedItem.phone)
-            phone = candidate.phone
-            // The token was sealed to the previous phone, which must not keep its access.
-            access = nil
-            KeychainStore.delete(SavedItem.token)
+            let mlkem = try EnclaveMLKEM.saved()
+            let box = try Welcome(vault: vault, mlkemKey: mlkem.publicKey).sealed(for: offer, from: identity, to: phone)
+            try await Mailbox.persist { [mailbox] in try await mailbox.put(box, .welcome, offer.id) }
+            if vault == nil {
+                joining = true
+                defer { joining = false }
+                try store.join(try await grant(for: offer, from: phone, macKey: EnclavePair(p256: identity, mlkem: mlkem)), key: makeTouchIDKey())
+            }
+            try KeychainStore.write(JSONEncoder().encode(phone), SavedItem.phone)
+            self.phone = phone
+            try store.change { try $0.setKey(phone.approval, of: .phone) }
+            problem = nil
             Log.write("paired")
         } catch { problem = error.localizedDescription }
+    }
+
+    /// The vault of the iPhone, which sends it as soon as it has the Mac's answer.
+    private func grant(for offer: PairingOffer, from phone: PairedPhone, macKey: EnclavePair) async throws -> Vault {
+        let end = Date.now + 120
+        while Date.now < end {
+            if let box = try? await mailbox.get(Sealed.self, .grant, offer.id) {
+                try? await mailbox.delete(.grant, offer.id)
+                return try Welcome.openGrant(box, offer: offer, macKey: macKey, phone: phone)
+            }
+            try await Task.sleep(for: .seconds(2))
+        }
+        throw SealwaxError.unreachable
     }
 
     /// For a lost iPhone. Touch ID on this Mac keeps working.
     func removePhone() {
         // A request that is already out could still be approved by that phone.
         for request in waiting { deny(request) }
-        KeychainStore.delete(SavedItem.phone)
-        phone = nil
-        if access?.opensWithTouchID != true { disconnect() }
-        Log.write("iPhone removed")
-    }
-
-    /// Deletes the 1Password token from this Mac.
-    func disconnect() {
-        for request in waiting { deny(request) }
-        KeychainStore.delete(SavedItem.token)
-        KeychainStore.delete(SavedItem.macApproval)
-        access = nil
-        problem = nil
-        Log.write("1Password disconnected")
-    }
-
-    /// Seals the 1Password token to the phone and to Touch ID. From then on the Mac can't read it without an approval.
-    func connect(token: String) {
         do {
-            guard let phone else { throw SealwaxError.notPaired }
-            let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard token.hasPrefix("ops_") else {
-                problem = "A service account token starts with ops_."
-                return
-            }
-            let item = try VaultItem(
-                name: "1Password", secret: Data(token.utf8),
-                approvalKey: phone.approval,
-                macApprovalKey: makeTouchIDKey())
-            try KeychainStore.write(JSONEncoder().encode(item), SavedItem.token)
-            access = item
+            try store.removePhone()
+            KeychainStore.delete(SavedItem.phone)
+            phone = nil
+            Log.write("iPhone removed")
+        } catch { problem = error.localizedDescription }
+    }
+
+    // MARK: Vault
+
+    func createVault(_ recovery: RecoveryKey) async throws {
+        try await store.create(recovery: recovery, key: makeTouchIDKey())
+        problem = nil
+        Log.write("vault created")
+    }
+
+    func recoverVault(_ recovery: RecoveryKey) async throws {
+        try await store.recover(with: recovery, deviceKey: makeTouchIDKey())
+        problem = nil
+        Log.write("vault recovered")
+    }
+
+    /// Lets the iPhone open what this Mac can.
+    func unlockForPhone() async {
+        await attempt { try await self.unlock("let your iPhone open every secret") { key in try self.store.change { try $0.relock(with: key) } } }
+    }
+
+    /// For when macOS dropped the key because a fingerprint was added. The iPhone must then unlock every secret for it.
+    func renewTouchID() async {
+        await attempt {
+            let key = try self.makeTouchIDKey()
+            try self.store.change { $0.setKey(key, of: .mac) }
+            Log.write("new Touch ID key")
+        }
+    }
+
+    func unlock(_ reason: String, _ body: (EnclavePair) throws -> Void) async throws {
+        try await DeviceUnlock.unlock(SavedItem.macApproval, reason: reason) { try body($0) }
+    }
+
+    private func attempt(_ body: () async throws -> Void) async {
+        do {
+            try await body()
             problem = nil
-            Log.write("1Password connected")
+        } catch where DeviceUnlock.isCancel(error) {
         } catch { problem = error.localizedDescription }
     }
 
     /// Returns nil on a Mac without Touch ID, where only the phone approves.
     private func makeTouchIDKey() throws -> HybridPublicKey? {
         guard LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return nil }
-        let key = try EnclaveKey.biometric()
-        try KeychainStore.write(key.dataRepresentation, SavedItem.macApproval)
-        return try EnclavePair(p256: key, mlkem: .saved()).publicKey
+        return try DeviceUnlock.makeKey(SavedItem.macApproval)
     }
 
     // MARK: Approval on this Mac
 
     private enum Decision: Sendable {
         case phone(Answer)
-        case touchID(EnclavePair)
+        case touchID([String: Data])
         case denied
     }
 
     func approve(_ request: AccessRequest) async {
-        do {
-            guard let saved = try KeychainStore.read(SavedItem.macApproval) else { throw SealwaxError.noTouchID }
-            // One Touch ID check covers this approval only.
-            let context = LAContext()
-            try await context.evaluateAccessControl(
-                EnclaveKey.biometricAccess(), operation: .useKeyKeyExchange,
-                localizedReason: "use \(request.summary) for: \(request.shortCommand)")
-            local[request.id]?.yield(
-                .touchID(
-                    try EnclavePair(
-                        p256: EnclaveKey(dataRepresentation: saved, authenticationContext: context), mlkem: .saved())))
-            problem = nil
-        } catch let error as LAError where [.userCancel, .systemCancel, .appCancel].contains(error.code) {
-        } catch { problem = error.localizedDescription }
+        await attempt {
+            try await DeviceUnlock.unlock(SavedItem.macApproval, reason: "use \(request.summary) for: \(request.shortCommand)") { key in
+                // Opened while this Touch ID check is valid, and only for the request on screen.
+                guard let outgoing = self.outgoing[request.id] else { throw SealwaxError.alreadyHandled }
+                self.local[request.id]?.yield(.touchID(try outgoing.secrets(approvedWith: key)))
+            }
+        }
     }
 
     func deny(_ request: AccessRequest) { local[request.id]?.yield(.denied) }
@@ -223,10 +266,13 @@ final class Broker {
     }
 
     private func perform(_ run: RunCommand, _ connection: Connection) async throws -> Int32 {
-        guard let identity, let access else { throw SealwaxError.notConnected }
-        guard phone != nil || access.opensWithTouchID else { throw SealwaxError.notPaired }
+        guard let identity, vault != nil else { throw SealwaxError.notConnected }
+        guard phone != nil || hasTouchID else { throw SealwaxError.notPaired }
         try SecretUse.check(run.secrets)
         try SecretUse.check(run.environment, besides: run.secrets)
+        // It may have just been added on the iPhone.
+        if run.secrets.contains(where: { (try? vault?.secret(named: $0.name)) == nil }) { try? await store.sync() }
+        guard let vault else { throw SealwaxError.notConnected }
         guard let name = run.command.first else { throw SealwaxError.protocolError }
         var command = run.command
         command[0] = try Runner.resolve(name, path: run.searchPath, directory: run.directory)
@@ -242,7 +288,7 @@ final class Broker {
                 command: approvedCommand, directory: directory, environment: added, home: added["HOME"] ?? NSHomeDirectory())
         }.value
         let outgoing = try OutgoingRequest(
-            item: access, secrets: run.secrets, command: command, directory: directory,
+            vault: vault, secrets: run.secrets, command: command, directory: directory,
             environment: run.environment, files: locked.files,
             macName: Host.current().localizedName ?? "Mac", lifetime: Self.lifetime,
             replyKey: EnclavePair(p256: .background(), mlkem: .generate()))
@@ -255,10 +301,10 @@ final class Broker {
             history.add(entry)
         }
         do {
-            let token = try await token(for: outgoing, phone: phone, identity: identity, connection)
+            let secrets = try await secrets(for: outgoing, phone: phone, identity: identity, connection)
             try connection.send(RunEvent.status("approved"))
             try Task.checkCancellation()
-            let code = try await start(request, locked: locked, token: token, connection)
+            let code = try await start(request, locked: locked, secrets: secrets, connection)
             (entry.outcome, entry.exitCode) = (Task.isCancelled ? .stopped : .ran, code)
             return code
         } catch {
@@ -273,19 +319,19 @@ final class Broker {
     }
 
     private func start(
-        _ request: AccessRequest, locked: LockedFiles, token: Data,
+        _ request: AccessRequest, locked: LockedFiles, secrets: [String: Data],
         _ connection: Connection
     ) async throws -> Int32 {
         let child = ChildProcess()
         let work = Task.detached {
             var environment = Runner.baseEnvironment.merging(request.environment) { $1 }
-            let secrets = try SecretReader.read(request.secrets.map(\.reference), token: token)
             var input: Data?
-            for (secret, value) in zip(request.secrets, secrets) {
+            for secret in request.secrets {
+                guard let value = secrets[secret.name] else { throw SealwaxError.protocolError }
                 if let variable = secret.variable { environment[variable] = String(decoding: value, as: UTF8.self) } else { input = value }
             }
-            let output = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.output($0)) }
-            let errors = MaskedStream(secrets: secrets) { try? connection.send(RunEvent.errorOutput($0)) }
+            let output = MaskedStream(secrets: Array(secrets.values)) { try? connection.send(RunEvent.output($0)) }
+            let errors = MaskedStream(secrets: Array(secrets.values)) { try? connection.send(RunEvent.errorOutput($0)) }
             // As late as possible. A change between this check and the start would still go unnoticed.
             try locked.check()
             let code = try Runner.run(
@@ -301,16 +347,18 @@ final class Broker {
     }
 
     /// Asks both devices. The first answer wins, and the request disappears from both.
-    private func token(
+    private func secrets(
         for outgoing: OutgoingRequest<EnclaveKey, EnclaveMLKEM>, phone: PairedPhone?, identity: EnclaveKey, _ connection: Connection
-    ) async throws -> Data {
+    ) async throws -> [String: Data] {
         let request = outgoing.request, id = request.id
         var answeredByPhone = false
         let (decisions, continuation) = AsyncStream.makeStream(of: Decision.self)
         local[id] = continuation
+        self.outgoing[id] = outgoing
         waiting.append(request)
         defer {
             local[id] = nil
+            self.outgoing[id] = nil
             waiting.removeAll { $0.id == id }
             let phoneIsWaiting = askedPhone.remove(id) != nil && !answeredByPhone
             Task { [mailbox] in
@@ -328,9 +376,9 @@ final class Broker {
             }
         }
         Log.write("asked \(id) locked=\(Log.locked)")
-        try connection.send(RunEvent.status("waiting for approval on \(phone.map { "\($0.name) or " } ?? "")this Mac"))
-        let canWait = access?.opensWithTouchID == true
-        let box = try phone.map { try outgoing.sealed(from: identity, to: $0) }
+        try connection.send(RunEvent.status("waiting for approval on \(phone.flatMap { outgoing.phoneCanApprove ? "\($0.name) or " : nil } ?? "")this Mac"))
+        let canWait = hasTouchID
+        let box = try phone.flatMap { outgoing.phoneCanApprove ? try outgoing.sealed(from: identity, to: $0) : nil }
         let decision = try await withThrowingTaskGroup(of: Decision?.self) { group in
             group.addTask {
                 if let box {
@@ -348,27 +396,27 @@ final class Broker {
             guard let first = try await group.next(), let first else { throw CancellationError() }
             return first
         }
-        let secret: Data
+        let secrets: [String: Data]
         let device: String
         switch decision {
         case .phone(let answer):
             answeredByPhone = true
-            guard let phone else { throw SealwaxError.notPaired }
+            guard let phone, let key = vault?.key(of: .phone) else { throw SealwaxError.notPaired }
             deciders[id] = phone.name
-            do { (secret, device) = (try outgoing.secret(from: answer, phone: phone), phone.name) } catch {
+            do { (secrets, device) = (try outgoing.secrets(from: answer, phone: phone, approvalKey: key), phone.name) } catch {
                 Log.write("not approved \(id) by \(phone.name)")
                 throw error
             }
-        case .touchID(let key):
+        case .touchID(let opened):
             deciders[id] = "Touch ID"
-            (secret, device) = (try outgoing.secret(approvedWith: key), "Touch ID")
+            (secrets, device) = (opened, "Touch ID")
         case .denied:
             deciders[id] = "this Mac"
             Log.write("not approved \(id) on this Mac")
             throw SealwaxError.denied
         }
         Log.write("approved \(id) with \(device), locked=\(Log.locked), after \(Int(-request.createdAt.timeIntervalSinceNow))s")
-        return secret
+        return secrets
     }
 
     /// A message left in iCloud would keep asking the iPhone, so a network failure is tried again for a few minutes.
