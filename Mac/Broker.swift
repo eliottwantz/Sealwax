@@ -30,6 +30,7 @@ final class Broker {
     private var askedPhone: Set<UUID> = []
     let history: History
     private var outgoing: [UUID: OutgoingRequest<EnclaveKey, EnclaveMLKEM>] = [:]
+    private var locked: [UUID: LockedFiles] = [:]
     private var local: [UUID: AsyncStream<Decision>.Continuation] = [:]
     /// Called when the first request arrives and when the last one ends.
     var onWaitingChange: (Bool) -> Void = { _ in }
@@ -274,12 +275,17 @@ final class Broker {
     private enum Decision: Sendable {
         case phone(Answer)
         case touchID([String: Data])
+        case failed(any Error)
         case denied
     }
 
     func approve(_ request: AccessRequest) async {
         await attempt {
             try await DeviceUnlock.unlock(SavedItem.macApproval, reason: "use \(request.summary) for: \(request.shortCommand)") { key in
+                do { try await self.checkFiles(request.id) } catch {
+                    self.local[request.id]?.yield(.failed(error))
+                    return
+                }
                 // Opened while this Touch ID check is valid, and only for the request on screen.
                 guard let outgoing = self.outgoing[request.id] else { throw SealwaxError.alreadyHandled }
                 self.local[request.id]?.yield(.touchID(try outgoing.secrets(approvedWith: key)))
@@ -341,6 +347,8 @@ final class Broker {
             entry.device = deciders.removeValue(forKey: request.id)
             history.add(entry)
         }
+        self.locked[request.id] = locked
+        defer { self.locked[request.id] = nil }
         do {
             let secrets = try await secrets(for: outgoing, phone: phone, identity: identity, connection)
             try connection.send(RunEvent.status("approved"))
@@ -357,6 +365,12 @@ final class Broker {
             }
             throw error
         }
+    }
+
+    /// Before a secret is opened. They are checked once more right before the command starts.
+    private func checkFiles(_ id: UUID) async throws {
+        guard let files = locked[id] else { throw SealwaxError.alreadyHandled }
+        try await Task.detached { try files.check() }.value
     }
 
     private func start(
@@ -377,7 +391,7 @@ final class Broker {
             try locked.check()
             let code = try Runner.run(
                 request.command, directory: request.directory, environment: environment, input: input, output: output.add,
-                errorOutput: errors.add, started: child.set)
+                errorOutput: errors.add, child: child)
             output.finish()
             errors.finish()
             Log.write("ran \(request.id) exit=\(code) locked=\(Log.locked)")
@@ -444,6 +458,7 @@ final class Broker {
             answeredByPhone = true
             guard let phone, let key = vault?.key(of: .phone) else { throw SealwaxError.notPaired }
             deciders[id] = phone.name
+            try await checkFiles(id)
             do { (secrets, device) = (try outgoing.secrets(from: answer, phone: phone, approvalKey: key), phone.name) } catch {
                 Log.write("not approved \(id) by \(phone.name)")
                 throw error
@@ -451,6 +466,7 @@ final class Broker {
         case .touchID(let opened):
             deciders[id] = "Touch ID"
             (secrets, device) = (opened, "Touch ID")
+        case .failed(let error): throw error
         case .denied:
             deciders[id] = "this Mac"
             Log.write("not approved \(id) on this Mac")

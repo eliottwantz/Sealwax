@@ -45,17 +45,23 @@ public struct SecretUse: Codable, Sendable, Hashable {
             guard !secrets.contains(where: { $0.variable == name }) else {
                 throw SealwaxError.badSecrets("\(name) already holds a secret.")
             }
+            // The path is the one exception, because most tools aren't in a system folder.
+            guard !steersPrograms(name) || ["PATH", "LANG", "TERM"].contains(name) || name.hasPrefix("LC_") else {
+                throw SealwaxError.badSecrets("\(name) can change what a program runs or where it looks, so it can't be added.")
+            }
         }
     }
 
     /// Variables that shells and tools take as a path, an option or a command. A secret there could end up in a file name
-    /// or an error message.
+    /// or an error message, and an added one could make an approved program run something that the approval doesn't show.
     private static func steersPrograms(_ name: String) -> Bool {
         let name = name.uppercased()
         return [
             "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "PWD", "OLDPWD", "TERM", "IFS", "PS1", "PS2", "PS4", "ENV",
-            "PROMPT_COMMAND", "PAGER", "EDITOR", "VISUAL", "BROWSER", "CDPATH", "FPATH", "ZDOTDIR",
-        ].contains(name) || ["DYLD_", "LD_", "LC_", "XCRUN_", "BASH_"].contains(where: name.hasPrefix)
+            "PROMPT_COMMAND", "PAGER", "EDITOR", "VISUAL", "BROWSER", "CDPATH", "FPATH", "ZDOTDIR", "SHELLOPTS", "BASHOPTS",
+            "PYTHONHOME", "PYTHONSTARTUP", "PERL5LIB", "PERLLIB", "PERL5OPT", "PERL5DB", "RUBYOPT", "RUBYLIB", "CLASSPATH",
+            "LESSOPEN", "LESSCLOSE", "DEVELOPER_DIR", "SDKROOT", "TOOLCHAINS", "GEM_HOME", "GEM_PATH", "MAKEFLAGS",
+        ].contains(name) || ["DYLD_", "LD_", "LC_", "XCRUN_", "BASH_", "GIT_CONFIG", "GIT_SSH", "GIT_EXEC", "NPM_CONFIG_"].contains(where: name.hasPrefix)
             || ["_COMMAND", "_OPTIONS", "_PAGER", "_EDITOR", "_ASKPASS", "PYTHONPATH", "NODE_PATH"].contains(where: name.hasSuffix)
     }
 
