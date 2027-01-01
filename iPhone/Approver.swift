@@ -140,6 +140,10 @@ final class Approver {
         #endif
         guard let macKey, let channel else { return }
         do {
+            // The pairing outlives a deleted app, but the permission doesn't. Asks only if there's no answer yet.
+            if UIApplication.shared.applicationState == .active {
+                Task { try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) }
+            }
             // Repairs notifications if iCloud lost them, or after a move to another iCloud environment.
             // Not before the requests, which someone is waiting for.
             if !isSubscribed {
