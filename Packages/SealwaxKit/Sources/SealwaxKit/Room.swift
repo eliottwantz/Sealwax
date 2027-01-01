@@ -21,6 +21,9 @@ public struct RoomRequest: Codable, Sendable, Equatable {
     /// What comes back, from the command's folder.
     public var results: [String]
     public var sites: [Site]
+    /// Variables with a secret that the scripts of the command name.
+    var scriptVariables: [String]?
+    var named: [String] { scriptVariables ?? [] }
 
     public struct Site: Codable, Sendable, Hashable {
         public var host: String
@@ -67,7 +70,8 @@ public struct RoomPlan: Sendable {
 
     /// `directory` is where the command was given. Every file and result must be in it.
     public init(
-        command: [String], directory: String, searchPath: String?, files: [String], tools: [String], results: [String], sites: [String]
+        command: [String], directory: String, searchPath: String?, files: [String], tools: [String], results: [String], sites: [String],
+        variables: [String] = []
     ) throws {
         guard let name = command.first else { throw SealwaxError.protocolError }
         guard files.count + tools.count <= 100, results.count <= 50, sites.count <= 50 else {
@@ -104,7 +108,13 @@ public struct RoomPlan: Sendable {
             }
             return result.hasSuffix("/") ? path + "/" : path
         }
-        request = RoomRequest(items: builder.items, results: results, sites: try sites.map(RoomRequest.Site.init))
+        let named = Set(command.map { $0.hasPrefix("project/") ? String($0.dropFirst(8)) : $0 }.compactMap { try? Self.relative($0, directory, root) })
+        let scripts = builder.entries.filter { !$0.isTool && named.contains($0.path) }.compactMap { entry in
+            try? FileHandle(forReadingFrom: URL(filePath: entry.source)).read(upToCount: 1 << 20).map { String(decoding: $0, as: UTF8.self) }
+        }
+        let found = variables.filter { name in scripts.contains { AccessRequest.names(name, in: $0) } }
+        request = RoomRequest(
+            items: builder.items, results: results, sites: try sites.map(RoomRequest.Site.init), scriptVariables: found.isEmpty ? nil : found)
 
         let there = Set(builder.entries.filter { !$0.isTool }.map(\.path))
         missing = command.dropFirst().filter { text in

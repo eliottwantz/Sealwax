@@ -64,14 +64,21 @@ struct HiddenUser {
 
     func signalAll(_ signal: Int32) { for pid in processes { kill(pid, signal) } }
 
-    /// Ends everything of this user, which takes more than one look if something keeps starting copies of itself.
+    /// Ends everything of this user.
     func stopAll(patience: TimeInterval = 0) throws {
         let end = Date.now + patience
         while Date.now < end, !processes.isEmpty { usleep(5000) }
-        for _ in 0..<1000 {
+        for _ in 0..<10 {
             if processes.isEmpty { return }
-            signalAll(SIGKILL)
-            usleep(5000)
+            let helper = Process()
+            helper.executableURL = URL(filePath: try OwnCopy.use())
+            helper.arguments = [Entry.endFlag, "\(uid)", "\(gid)"]
+            helper.environment = [:]
+            (helper.standardInput, helper.standardOutput, helper.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+            try helper.run()
+            helper.waitUntilExit()
+            // One that just ended can be listed for a moment.
+            for _ in 0..<20 where !processes.isEmpty { usleep(2000) }
         }
         throw RoomError("a program in the room can't be stopped")
     }

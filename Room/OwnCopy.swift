@@ -7,9 +7,27 @@ import Security
 /// This program, where only root can change it. The one in the app belongs to the user, so any of their programs could put
 /// another in its place, and root must never start that.
 enum OwnCopy {
-    static let path = RoomLink.folder + "/enter"
+    private static let folder = "/private/var/db/" + RoomLink.serviceID + ".own"
+    private static let path = folder + "/sealwax-room"
+    nonisolated(unsafe) private static var isMade = false
 
-    static func make() throws {
+    /// Made once by each process of the service. Only on the room's queue.
+    static func use() throws -> String {
+        if !isMade {
+            try make()
+            isMade = true
+        }
+        return path
+    }
+
+    static func remove() throws {
+        isMade = false
+        try Folder.remove(folder)
+    }
+
+    private static func make() throws {
+        try Folder.remove(folder)
+        guard mkdir(folder, 0o700) == 0, chown(folder, 0, 0) == 0 else { throw RoomError.system("can't keep its own program") }
         // What macOS checked when it started this process, and not what is in the app now.
         var hash = [UInt8](repeating: 0, count: 20)
         let isKnown = csops(getpid(), 5 /* CS_OPS_CDHASH */, &hash, hash.count) == 0

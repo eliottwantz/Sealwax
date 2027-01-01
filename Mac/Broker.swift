@@ -357,7 +357,7 @@ final class Broker {
         let plan = try await Task.detached {
             try RoomPlan(
                 command: run.command, directory: run.directory, searchPath: run.searchPath, files: options.files, tools: options.tools,
-                results: options.results, sites: options.sites)
+                results: options.results, sites: options.sites, variables: run.secrets.compactMap(\.variable))
         }.value
         let outgoing = try OutgoingRequest(
             vault: vault, secrets: run.secrets, command: plan.command, directory: run.directory, environment: run.environment,
@@ -367,7 +367,7 @@ final class Broker {
             try connection.send(RunEvent.status("\(names) won't be in the sealed room. If the command reads it, stop this and add --file with its path from this folder."))
         }
         if let name = outgoing.request.exposed.first {
-            try connection.send(RunEvent.status("if $\(name) becomes an argument of a program, every program on this Mac can read it. Use --stdin, or a file that the command writes in $HOME."))
+            try connection.send(RunEvent.status("if \(name.map { "$" + $0 } ?? "the secret") becomes an argument of a program, every program on this Mac can read it. Let the tool read it from standard input, its own variable, or a file that the command writes in $HOME."))
         }
         checks[outgoing.request.id] = { try plan.check() }
         defer { checks[outgoing.request.id] = nil }

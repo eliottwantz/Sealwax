@@ -3,6 +3,7 @@ enum Sandbox {
     /// Paths are parameters, so that no name can become a rule.
     static func profile(results: Int, proxyPort: Int) -> String {
         let results = (0..<results).map { "(subpath (param \"RESULT\($0)\"))" }.joined(separator: " ")
+        let heredocs = #"(regex #"^/private/var/db/[A-Za-z.]+/project/(.*/)?sh-thd-[0-9]+$")"#
         return """
             (version 1)
             (deny default (with no-log))
@@ -22,7 +23,7 @@ enum Sandbox {
             (allow process-exec* (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/sbin") (subpath "/sbin") (subpath "/usr/libexec")
               (subpath "/Library/Developer/CommandLineTools") (subpath (param "TOOLS")) (subpath (param "PROJECT")))
             ; Nothing that the command wrote can run.
-            (deny process-exec* (subpath (param "HOME")) \(results))
+            (deny process-exec* (subpath (param "HOME")) \(heredocs) \(results))
             (allow signal (target same-sandbox))
             (allow process-info* (target same-sandbox))
             (allow sysctl-read)
@@ -41,7 +42,7 @@ enum Sandbox {
             (allow file-read* file-write-data (literal "/dev/stdin") (literal "/dev/stdout") (literal "/dev/stderr") (subpath "/dev/fd"))
             ; bash keeps the text of `<<EOF` in the current folder when it can't use /tmp, where others could take it.
             (allow file-read* file-write*
-              (require-all (vnode-type REGULAR-FILE) (regex #"^/private/var/db/[A-Za-z.]+/project/sh-thd-[0-9]+$")))
+              (require-all (vnode-type REGULAR-FILE) \(heredocs)))
             ; These could keep the service from deleting a file.
             (deny file-write-flags file-write-acl file-write-setugid (subpath "/"))
 

@@ -21,6 +21,32 @@ final class Folder {
         guard descriptor >= 0 else { throw RoomError.system("can't open \(path)") }
     }
 
+    /// The hidden user may add files and change only its own. The sandbox keeps that to results and what bash needs.
+    static let shared: mode_t = 0o1770
+
+    /// Deletes a folder with everything in it. Inner folders are first moved up, because a command can put them in each other
+    /// so deep that nothing could open the last one. Follows no link.
+    static func remove(_ path: String) throws {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return }
+        do {
+            let top = try Folder(path), mark = UUID().uuidString
+            var count = 0
+            while let names = Optional(try top.names()), !names.isEmpty {
+                for name in names {
+                    if unlinkat(top.descriptor, name, 0) == 0 { continue }
+                    let folder = try top.open(name)
+                    for inner in try folder.names() where unlinkat(folder.descriptor, inner, 0) != 0 {
+                        count += 1
+                        guard renameat(folder.descriptor, inner, top.descriptor, "\(mark)-\(count)") == 0 else { throw RoomError.system("can't empty a folder") }
+                    }
+                    guard unlinkat(top.descriptor, name, AT_REMOVEDIR) == 0 else { throw RoomError.system("can't delete a folder") }
+                }
+            }
+        }
+        guard rmdir(path) == 0, lstat(path, &info) != 0 else { throw RoomError.system("can't delete \(path)") }
+    }
+
     /// The names in a path, if it stays below the folder that it starts from.
     static func parts(_ path: String) throws -> [String] {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
@@ -43,7 +69,7 @@ final class Folder {
         for part in parts {
             if let gid, mkdirat(folder.descriptor, part, 0o700) == 0 {
                 folder = try folder.open(part)
-                try folder.set(owner: 0, group: gid, mode: 0o750)
+                try folder.set(owner: 0, group: gid, mode: Self.shared)
             } else { folder = try folder.open(part) }
         }
         return (folder, name)

@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import Testing
 @testable import SealwaxKit
@@ -191,5 +192,39 @@ private final class Project {
         Array(repeating: 0, count: 10) + [255, 255, 127, 0, 0, 1], [0, 0x64, 0xff, 0x9b] + Array(repeating: 0, count: 8) + [10, 0, 0, 1], [1],
     ] { #expect(LocalAddress.contains(Data(local)), "\(local)") }
     for open: [UInt8] in [[1, 1, 1, 1], [172, 32, 0, 1], [100, 128, 0, 1], [0x26, 6] + Array(repeating: 1, count: 14)] { #expect(!LocalAddress.contains(Data(open)), "\(open)") }
+}
+
+@Test func aSecondHelloIsNoticed() {
+    func server(_ random: Data, before: [UInt8] = []) -> Data {
+        let body = [3, 3] + [UInt8](random) + [0, 0x13, 1, 0, 0, 0]
+        let message = [2, 0, 0, UInt8(body.count)] + body
+        return Data(before + [22, 3, 3, 0, UInt8(message.count)] + message)
+    }
+    let retry = Data(SHA256.hash(data: Data("HelloRetryRequest".utf8)))
+    #expect(retry.prefix(4) == Data([0xcf, 0x21, 0xad, 0x74]))
+    #expect(ServerHello.read(server(retry)) == .wantsAnotherHello)
+    #expect(ServerHello.read(server(retry, before: [21, 3, 3, 0, 2, 1, 112])) == .wantsAnotherHello)
+    #expect(ServerHello.read(server(Data(repeating: 7, count: 32))) == .goesOn)
+    #expect(ServerHello.read(server(retry).prefix(20)) == .incomplete)
+    #expect(ServerHello.read(Data("HTTP/1.1 400".utf8)) == .refused)
+}
+
+@Test func theNetworkOfTheMacIsLocal() {
+    let home = LocalAddress.Network(address: Data([0x26, 1, 2, 3] + Array(repeating: 0, count: 12)), bits: 64)
+    #expect(LocalAddress.contains(Data([0x26, 1, 2, 3, 0, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]), in: [home]))
+    #expect(!LocalAddress.contains(Data([0x26, 1, 2, 3, 0, 0, 0, 1, 9, 9, 9, 9, 9, 9, 9, 9]), in: [home]))
+    #expect(LocalAddress.contains(Data([0x20, 1, 0, 0] + Array(repeating: 9, count: 12))))
+    #expect(LocalAddress.networks().allSatisfy { LocalAddress.contains($0.address, in: LocalAddress.networks()) })
+}
+
+@Test func aVariableIsFoundHoweverItIsRead() throws {
+    for text in ["curl -H \"$TOKEN\"", "${TOKEN}", "$(printenv TOKEN)", "os.environ[\"TOKEN\"]", "n=TOKEN; echo ${!n}"] { #expect(AccessRequest.names("TOKEN", in: text), "\(text)") }
+    for text in ["MY_TOKEN", "TOKENS", "token", ""] { #expect(!AccessRequest.names("TOKEN", in: text), "\(text)") }
+    let p = try Project()
+    try p.write("scripts/sign.sh", "#!/bin/sh\ncurl -H \"$TOKEN\"\n")
+    func named(_ command: [String]) throws -> [String] {
+        try RoomPlan(command: command, directory: p.root, searchPath: "/usr/bin:/bin", files: ["scripts"], tools: [], results: [], sites: [], variables: ["TOKEN", "OTHER"]).request.named
+    }
+    #expect(try named(["sh", "scripts/sign.sh"]) == ["TOKEN"] && named(["scripts/sign.sh"]) == ["TOKEN"] && named(["true"]) == [])
 }
 #endif

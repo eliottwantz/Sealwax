@@ -127,8 +127,21 @@ public struct AccessRequest: Codable, Sendable, Identifiable {
     public var isOutside: Bool { signing == nil && room == nil }
 
     /// Variables whose secret the command seems to write into what it starts. macOS shows that to every program on the Mac.
-    public var exposed: [String] {
-        secrets.compactMap(\.variable).filter { name in command.contains { $0.contains("$" + name) || $0.contains("${" + name) } }
+    /// Nil in the list stands for standard input. Scripts in files count too, if the command names them.
+    public var exposed: [String?] {
+        secrets.map(\.variable).filter { name in
+            guard let name else { return command.contains { $0.contains(/\$\(\s*(cat\b|<)|`\s*cat\b|\bread\b/) } }
+            return room?.named.contains(name) == true || command.contains { Self.names(name, in: $0) }
+        }
+    }
+
+    /// As a whole word, because `printenv TOKEN` needs no `$`.
+    static func names(_ name: String, in text: String) -> Bool {
+        func isPart(_ character: Character?) -> Bool { character.map { $0 == "_" || $0.isASCII && ($0.isLetter || $0.isNumber) } ?? false }
+        return text.ranges(of: name).contains { range in
+            !isPart(range.lowerBound == text.startIndex ? nil : text[text.index(before: range.lowerBound)])
+                && !isPart(range.upperBound == text.endIndex ? nil : text[range.upperBound])
+        }
     }
 
     /// For the Touch ID and Face ID prompts. Starts with a small letter, as macOS puts it in a sentence.

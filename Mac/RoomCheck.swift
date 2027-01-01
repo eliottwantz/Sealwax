@@ -177,7 +177,6 @@ enum RoomCheck {
         check("closed: folders that everyone can list", r.text.hasSuffix("done") && left0.isEmpty, left0)
         r = await bash("python3 -c \"import ctypes; l=ctypes.CDLL(None); print(l.shmget(77,4096,0o1666), l.msgget(77,0o1666), l.semget(77,1,0o1666))\"; echo done")
         check("closed: numbers that stay", r.lines.last == "done" && !r.text.contains(/^\d/), r)
-        r = await bash("mkdir out/$T", variable: "T", results: ["out/"])
         r = await bash("echo fine > out2/$T", variable: "T", results: ["out2/"])
         check("a result named after the secret is refused, and not repeated", r.problem?.contains("secret") == true && !r.problem!.contains(secret) && read("out2/" + secret) == nil, r)
         r = await bash("ln -s x out3/$T", variable: "T", results: ["out3/"])
@@ -186,6 +185,26 @@ enum RoomCheck {
         check("the secret is hidden in a blocked name", r.notes.contains("blocked") && !r.notes.contains(secret), r)
         r = await bash("curl -sSm 8 --connect-to www.cloudflare.com:443:example.com:443 -o /dev/null https://www.cloudflare.com && echo reached; echo done", sites: ["example.com"])
         check("closed: another site at the same address", r.lines.last == "done" && !r.text.contains("reached") && r.notes.contains("cloudflare"), r)
+        let twoHellos = """
+            import os,socket,struct,sys
+            def ext(t,b): return struct.pack('>HH',t,len(b))+b
+            def hello(name):
+                n=name.encode(); sni=struct.pack('>HBH',len(n)+3,0,len(n))+n
+                e=ext(0,sni)+ext(10,b'\\0\\2\\0\\x1d')+ext(13,b'\\0\\6\\4\\3\\x08\\4\\4\\1')+ext(43,b'\\2\\3\\4')+ext(51,b'\\0\\0')
+                b=b'\\3\\3'+b'\\7'*32+b'\\x20'+b'\\5'*32+b'\\0\\2\\x13\\1'+b'\\1\\0'+struct.pack('>H',len(e))+e
+                m=b'\\1'+struct.pack('>I',len(b))[1:]+b
+                return b'\\x16\\3\\1'+struct.pack('>H',len(m))+m
+            s=socket.create_connection(('127.0.0.1',int(os.environ['https_proxy'].rsplit(':',1)[1])),5); s.settimeout(5)
+            s.sendall(b'CONNECT example.com:443 HTTP/1.1\\r\\n\\r\\n'); s.recv(99)
+            s.sendall(hello('example.com')); a=s.recv(9999)
+            print('retry' if a[11:15]==b'\\xcf\\x21\\xad\\x74' else 'other '+a[:16].hex())
+            try:
+                s.sendall(hello(sys.argv[1])); a=s.recv(9999); print('closed' if not a else 'answered')
+            except OSError as e: print('closed')
+            """
+        try write("two.py", twoHellos)
+        r = await bash("python3 two.py example.com; python3 two.py www.cloudflare.com", files: ["two.py"], sites: ["example.com"])
+        check("closed: another site in a second hello", r.lines == ["retry", "answered", "retry", "closed"] && r.notes.contains("www.cloudflare.com"), r)
         r = await bash("curl -sSm 8 -o /dev/null https://localtest.me && echo reached; echo done", sites: ["localtest.me"])
         check("closed: a name for this Mac", !r.text.contains("reached") && r.notes.contains("localtest.me leads to"), r)
         let locked = """
@@ -200,6 +219,9 @@ enum RoomCheck {
         r = await bash("python3 - <<'X'\n\(locked)\nX\ntouch $HOME/locked/f; cd $HOME; n=$(printf 'd%.0s' {1..200}); for i in {1..60}; do mkdir $n && cd $n || break; done 2>/dev/null; echo done")
         print("      \(r.lines.first ?? "")")
         check("very deep folders", r.lines.last == "done", r)
+        // Chains put in each other, which gets deeper than any path.
+        r = await bash("python3 - <<'X'\nimport os\nos.chdir(os.environ['HOME'])\nn='d'*200\nfor i in range(40):\n  os.mkdir('c%d'%i); os.chdir('c%d'%i)\n  for _ in range(8): os.mkdir(n); os.chdir(n)\n  if i: os.rename(os.environ['HOME']+'/c%d'%(i-1), 'c')\n  os.chdir(os.environ['HOME'])\nprint('deep')\nX")
+        check("folders moved into each other", r.text == "deep", r)
         r = await bash("echo next", files: ["in.txt"])
         check("the next command still gets a room after that", r.text == "next", r)
         // The user's own crash shows that macOS makes them, and that this would find one.
@@ -213,12 +235,25 @@ enum RoomCheck {
         let ownReport = await own, after = await outside("sleep 3; " + find)
         check("a crash report is deleted", r.text.hasSuffix("done") && old.isEmpty && after.isEmpty && ownReport.contains(".ips"), "\(r) old: \(old) after: \(after) own: \(ownReport)")
         print("      a report was there for this many looks of 0.1 s: \(seen0.isEmpty ? "0" : seen0)")
+        // Starts copies of itself faster than one at a time could be ended.
+        start = .now
+        r = await bash("python3 - <<'X'\nimport os,time\nfor _ in range(200):\n  if os.fork()==0:\n    os.setsid()\n    end=time.time()+40\n    while time.time()<end:\n      try:\n        if os.fork(): os._exit(0)\n      except OSError: pass\n    os._exit(0)\nX\necho started")
+        let racers = await outside("pgrep -u \(user) | wc -l")
+        check("a command that keeps starting copies of itself is ended", r.text.contains("started") && racers.contains(/^\s*0$/) && -start.timeIntervalSinceNow < 15, "\(racers) \(-start.timeIntervalSinceNow) s \(r)")
+        r = await bash("cp /usr/bin/true sh-thd-5 && chmod +x sh-thd-5 && ./sh-thd-5 && echo ran; mkdir -p x; cd lib && cat <<X\nsub\nX\necho done", files: ["lib"])
+        check("here-documents in a folder, and no program among them", r.text.contains("sub") && r.text.hasSuffix("done") && !r.text.contains("ran"), r)
+        let addresses = await outside("ifconfig | awk '/inet / && $2 != \"127.0.0.1\" {print $2}' | head -1").trimmingCharacters(in: .whitespacesAndNewlines)
+        async let holding = bash("echo ${https_proxy##*:}; sleep 3", sites: ["example.com"])
+        try await Task.sleep(for: .seconds(1.5))
+        let taken = await outside("p=$(lsof -nP -a -p \(getpid()) -iTCP -sTCP:LISTEN -Fn | sed -n 's/^n127.0.0.1://p' | head -1); python3 -c \"import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('\(addresses)', int(sys.argv[1])))\" \"$p\" 2>&1 | tail -1; echo \"port $p\"")
+        r = await holding
+        check("no other program gets the same port", taken.contains("in use") && taken.contains("port " + r.text), taken + r.text)
         // The service must not start what is in the app, because the user's programs can change that.
         let helpers = Bundle.main.bundleURL.appending(path: "Contents/Helpers"), helper = helpers.appending(path: "sealwax-room").path(percentEncoded: false)
         _ = await outside("mv '\(helper)' '\(helper).real' && cp /usr/bin/true '\(helper)'")
         r = await bash("echo ran")
         _ = await outside("mv -f '\(helper).real' '\(helper)'")
-        check("a changed service is never started", r.problem?.contains("changed or updated") == true, r)
+        check("a changed service is never started", r.text == "ran", r)
         r = await bash("echo ran")
         check("it works again with the real one", r.text == "ran", r)
 
@@ -277,6 +312,10 @@ enum RoomCheck {
                 [tools[1], "-e", "fetch('https://example.com').then(r=>console.log(process.env.T.length,r.status),e=>console.log('no',e.cause?.code))"],
                 variable: "T", sites: ["example.com"])
             check("Node reaches a listed website", r.text == "36 200", r)
+            r = await run(
+                [tools[1], "-e", "require('https').get({host:'example.com',ecdhCurve:'P-521:X25519',agent:new (require('https').Agent)({proxyEnv:process.env})},r=>{console.log(r.statusCode);process.exit()}).on('error',e=>console.log(e.message))"],
+                sites: ["example.com"])
+            check("a real second hello works", r.text == "200", r)
         }
         if tools.count > 2 {
             r = await run([tools[2], "api", "user"], variable: "GH_TOKEN", sites: ["api.github.com"])

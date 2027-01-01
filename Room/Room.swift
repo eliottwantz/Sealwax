@@ -61,11 +61,7 @@ final class Room: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         if let user = try HiddenUser.find() {
             try user.stopAll()
         }
-        if access(RoomLink.folder, F_OK) == 0 {
-            // Follows no link, and also gets to folders too deep for a path.
-            guard removefile(RoomLink.folder, nil, removefile_flags_t(REMOVEFILE_RECURSIVE | REMOVEFILE_ALLOW_LONG_PATHS)) == 0
-            else { throw RoomError.system("can't empty the room") }
-        }
+        try Folder.remove(RoomLink.folder)
     }
 }
 
@@ -114,10 +110,9 @@ final class Session: NSObject, RoomService, @unchecked Sendable {
             // The user's own programs can't get past the first one.
             _ = try make(RoomLink.folder, owner: 0, mode: 0o710)
             let tools = try make(RoomLink.folder + "/tools", owner: 0, mode: 0o750)
-            // The hidden user may add files, for bash, but not change others. The sandbox keeps it to those of bash.
-            let project = try make(RoomLink.folder + "/project", owner: 0, mode: 0o1770)
+            let project = try make(RoomLink.folder + "/project", owner: 0, mode: Folder.shared)
             _ = try make(RoomLink.folder + "/home", owner: user.uid, mode: 0o700)
-            try OwnCopy.make()
+            _ = try OwnCopy.use()
             try Certificates.write(group: user.gid)
             session.space = Space(user: user, tools: tools, project: project)
             session.lock.withLock { session.user = user }
@@ -156,8 +151,6 @@ final class Session: NSObject, RoomService, @unchecked Sendable {
             } else {
                 var info = stat()
                 guard fstatat(folder.descriptor, name, &info, AT_SYMLINK_NOFOLLOW) != 0 else { throw RoomError("\(name) is already there") }
-                // To make a file, its folder must belong to the hidden user. The sandbox keeps everything else in it as it is.
-                try folder.set(owner: space.user.uid, group: space.user.gid, mode: 0o1770)
             }
             session.space?.results.append(path)
             return true
@@ -221,11 +214,12 @@ final class Session: NSObject, RoomService, @unchecked Sendable {
         var me = [strdup("sealwax-room"), strdup(Entry.flag), nil], none: [UnsafeMutablePointer<CChar>?] = [nil]
         defer { for text in me { free(text) } }
 
+        let program = try OwnCopy.use()
         var pid: pid_t = 0
         let problem: Int32 = lock.withLock {
             // Stopped before it started.
             guard !stopped else { return ECANCELED }
-            let problem = posix_spawn(&pid, OwnCopy.path, &actions, &attributes, &me, &none)
+            let problem = posix_spawn(&pid, program, &actions, &attributes, &me, &none)
             if problem == 0 { child = pid }
             return problem
         }
@@ -300,6 +294,7 @@ final class Session: NSObject, RoomService, @unchecked Sendable {
             defer { session.room.release(session) }
             try session.room.empty()
             try HiddenUser.find()?.remove()
+            try OwnCopy.remove()
             return true
         }
     }

@@ -4,12 +4,25 @@ import Foundation
 /// How the command starts. The service starts this program again as root with no variables and no arguments of the
 /// command. It reads them from a pipe, becomes the hidden user for good, and then turns into the command.
 struct Entry: Codable {
-    static let flag = "--enter", descriptor: Int32 = 3
+    static let flag = "--enter", endFlag = "--end", descriptor: Int32 = 3
     var uid: uid_t, gid: gid_t
     var folder: String
     /// Of `sandbox-exec`, which has the rules and the command.
     var arguments: [String]
     var variables: [String: String]
+
+    /// Ends everything of the hidden user, as that user, because then macOS does it in one step. One process at a time would
+    /// lose against a command that keeps starting copies of itself. They can't stop this one: the sandbox forbids it.
+    static func end(_ uid: uid_t, _ gid: gid_t) -> Never {
+        var group = gid
+        // As root, `kill(-1)` would end the whole Mac.
+        guard getuid() == 0, (1..<500).contains(uid), (1..<500).contains(gid), setgroups(1, &group) == 0, setgid(gid) == 0, setuid(uid) == 0,
+            getuid() == uid, geteuid() == uid, setuid(0) != 0, seteuid(0) != 0
+        else { _exit(121) }
+        let end = Date.now + 5
+        while Date.now < end { if kill(-1, SIGKILL) != 0 { _exit(0) } }
+        _exit(1)
+    }
 
     static func enter() -> Never {
         let pipe = FileHandle(fileDescriptor: descriptor)

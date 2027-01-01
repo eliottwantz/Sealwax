@@ -32,8 +32,8 @@ enum RoomLink {
     static let appID = "com.develiott.Sealwax", userName = "Sealwax"
     #endif
     static let serviceID = appID + ".room"
-    /// Goes up when this protocol changes, because an old service may still run right after an update.
-    static let version = 1
+    /// Goes up when this protocol or the safety of the service changes, because an old service may still run right after an update.
+    static let version = 2
     static let folder = "/private/var/db/" + serviceID
 
     /// Only programs that the developer of Sealwax signed, and only this one of them.

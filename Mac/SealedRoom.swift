@@ -103,7 +103,7 @@ final class SealedRoom {
             guard let value = secrets[secret.name] else { throw SealwaxError.protocolError }
             if let variable = secret.variable { variables[variable] = String(decoding: value, as: UTF8.self) } else { input = value }
         }
-        let gate = try await SiteGate(plan.request.sites)
+        let gate = try await SiteGate.open(for: plan.request.sites)
         defer { gate.close() }
         let values = Array(secrets.values)
         let output = MaskedStream(secrets: values) { try? connection.send(RunEvent.output($0)) }
