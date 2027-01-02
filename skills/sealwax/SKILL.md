@@ -29,6 +29,10 @@ or network. List exactly what it needs, because the user reads the list:
 `$HOME` there is empty and writable. What isn't listed looks as if it didn't exist. Xcode's tools, `gh` logins and the
 project's repository aren't there, so split a release: build outside, sign in the room, upload outside.
 
+Prefer a command that needs no site at all. Programs that ask macOS whether a website's certificate is good can't connect from
+the room, even with `--site`, because that service is blocked. packslip is one, when it writes to its public log. `curl`, `git`
+and others that read `$SSL_CERT_FILE` work. For the rest, do the online part outside, if it doesn't need the secret.
+
 `--outside` runs the command as the user instead. It's refused unless the user allowed it for that secret in Sealwax. Use it
 only when the room can't work, and say why.
 
@@ -83,7 +87,12 @@ Without `--stdin`, commands get no input, so use flags such as `--yes` where a t
 | `This device can't open ... yet` | The user opens Sealwax on their other device once |
 | `Not run: ... changed after the request` | Don't change listed files while a request waits. Check why it changed, then ask again |
 | A file or program isn't found in the room | List it with `--file` or `--tool` |
-| A site was blocked | Add `--site` only if the command really needs it |
+| `... won't be in the sealed room` | If the command reads that file, stop it and add `--file` before the user approves |
+| `the sealed room blocked ...` | Add `--site` only if the command really needs it |
+| A certificate error for a site you listed | The program asks macOS about certificates. See [The sealed room](#the-sealed-room) |
+| `The sealed room is off` | Ask the user to choose Turn On next to Sealed room in Sealwax. Only they can |
+| `... can only be used in the sealed room` | Leave out `--outside`. Ask the user if it really can't work in the room |
+| `waiting for another command in the sealed room` | Nothing. It runs one command at a time |
 | `... isn't set` | You passed `--env NAME` for a variable you don't have |
 | `Sealwax isn't set up yet` | Only the user can set it up, in the Sealwax app |
 | `sealwax: command not found` | Use `/Applications/Sealwax.app/Contents/Helpers/sealwax` |
