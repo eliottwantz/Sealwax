@@ -136,7 +136,7 @@ in `embedded.mobileprovision`.
    Sealwax asks you to approve the App Store Connect key. `--group <name>` also gives the build to that group of testers,
    `--notes "<text>"` replaces the text, and `--dry-run` changes nothing.
 
-4. Run `mise run release:mac --publish --notes "<what's new>"`. It builds the Mac app from the same tag, has Apple
+4. Run `mise run release:mac --publish --notes="<what's new>"`. It builds the Mac app from the same tag, has Apple
    notarize it, asks you to approve signing the update, and puts the DMG in a GitHub release. Installed copies find it there.
    Without `--publish` it only makes the DMG.
 
