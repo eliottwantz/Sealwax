@@ -6,3 +6,5 @@ xcuserdata/
 *.p12
 .env
 .build/
+# The app icon. Many global ignore files list "Icon", for the files that macOS makes for folders with their own icon.
+!/Icon/

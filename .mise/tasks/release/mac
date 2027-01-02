@@ -26,6 +26,8 @@ make_dmg() {
     -destination 'generic/platform=macOS' -derivedDataPath build/release-Sealwax-tag -archivePath "$archive" \
     -allowProvisioningUpdates CURRENT_PROJECT_VERSION="$(mac_build "$version" "$build")"
 
+  plutil -extract CFBundleIconName raw "$archive/Products/Applications/Sealwax.app/Contents/Info.plist" >/dev/null ||
+    { echo "The app has no icon. Is the Icon folder in the tag?" >&2; exit 1; }
   echo "Sending it to Apple to notarize"
   xcodebuild -exportArchive -quiet -archivePath "$archive" -exportPath "$output/upload" \
     -exportOptionsPlist Config/Export-notarize.plist -allowProvisioningUpdates
