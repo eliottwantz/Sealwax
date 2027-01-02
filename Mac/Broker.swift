@@ -113,7 +113,7 @@ final class Broker {
         await setUp { [self] in
             // A new iCloud container takes a while to become reachable.
             while true {
-                do { try await mailbox.prepare(); break } catch {
+                do { try await Mailbox.persist(for: .seconds(15)) { [mailbox] in try await mailbox.prepare() }; break } catch {
                     if problem != error.localizedDescription { Log.write("iCloud: \(error)") }
                     problem = error.localizedDescription
                     try await Task.sleep(for: .seconds(5))
@@ -131,7 +131,7 @@ final class Broker {
             problem = nil
             let end = Date.now + 600
             while Date.now < end {
-                if let box = try await mailbox.get(Sealed.self, .pairing, offer.id) {
+                if let box = try await Mailbox.persist({ [mailbox] in try await mailbox.get(Sealed.self, .pairing, offer.id) }) {
                     let phone = try PairedPhone.open(box, offer: offer, macKey: identity)
                     try? await mailbox.delete(.pairing, offer.id)
                     self.offer = nil

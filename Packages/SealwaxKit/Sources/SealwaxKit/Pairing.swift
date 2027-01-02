@@ -148,7 +148,7 @@ public enum SealwaxError: LocalizedError, Equatable {
         case .expired: "The request expired."
         case .noTouchID: "This Mac has no Touch ID key. Approve on your iPhone."
         case .alreadyHandled: "This request was already answered or stopped."
-        case .unreachable: "iCloud can't be reached, so your Mac didn't get your answer. Check your connection and try again."
+        case .unreachable: "iCloud can't be reached. Check your connection and try again."
         case .notAFile(let path): "Not run: \(path) is a pipe or a device, so its contents can't be checked."
         case .fileChanged(let path): "Not run: \(path) changed after the request."
         case .otherVault: "iCloud has another vault. Pair this iPhone with your Mac again."

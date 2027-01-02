@@ -71,8 +71,11 @@ final class Approver {
             let phone = PairedPhone(
                 name: UIDevice.current.name, inboxKey: inbox.publicKey, approvalKey: approval.publicKey,
                 mlkemKey: mlkem.publicKey, vaultID: store.vault?.id)
-            try await self.mailbox.prepare()
-            try await self.mailbox.put(phone.sealed(for: offer), .pairing, offer.id)
+            let box = try phone.sealed(for: offer)
+            try await Mailbox.persist(for: .seconds(30)) { [mailbox] in
+                try await mailbox.prepare()
+                try await mailbox.put(box, .pairing, offer.id)
+            }
             let macKey = try DevicePublicKey(x963Representation: offer.macKey)
             let waiting = Task { try await self.finishPairing(offer, phone, approval, EnclavePair(p256: inbox, mlkem: mlkem), macKey) }
             self.pairing = waiting

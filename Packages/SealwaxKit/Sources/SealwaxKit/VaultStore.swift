@@ -113,7 +113,7 @@ public final class VaultStore {
 
     // MARK: Beginning and end
 
-    public func hasCloudVault() async throws -> Bool { try await cloud.contents()[VaultCloud.root] != nil }
+    public func hasCloudVault() async throws -> Bool { try await Mailbox.persist(for: .seconds(30)) { try await cloud.contents()[VaultCloud.root] != nil } }
 
     /// Replaces the vault in iCloud, if there is one.
     public func create(recovery: RecoveryKey, key: HybridPublicKey?) async throws {
@@ -134,7 +134,7 @@ public final class VaultStore {
 
     /// Brings back the vault from iCloud after both devices were lost.
     public func recover(with key: RecoveryKey, deviceKey: HybridPublicKey?) async throws {
-        let pair = try key.pair, contents = try await cloud.contents()
+        let pair = try key.pair, contents = try await Mailbox.persist(for: .seconds(30)) { try await cloud.contents() }
         guard let root = contents[VaultCloud.root] else { throw SealwaxError.noCloudVault }
         var new: Vault
         do { new = try Vault.recovered(JSONDecoder().decode(VaultCloud.Root.self, from: root).cloudKey, with: pair) }
@@ -167,8 +167,11 @@ public final class VaultStore {
 
     private func claimCloud(_ vault: inout Vault) async throws {
         guard !isDemo else { return }
-        _ = try await cloud.contents()
-        try await cloud.save(JSONEncoder().encode(VaultCloud.Root(vaultID: vault.id, cloudKey: vault.sealedCloudKey())), VaultCloud.root)
+        let root = try JSONEncoder().encode(VaultCloud.Root(vaultID: vault.id, cloudKey: vault.sealedCloudKey()))
+        try await Mailbox.persist(for: .seconds(30)) {
+            _ = try await cloud.contents()
+            try await cloud.save(root, VaultCloud.root)
+        }
         vault.claimsCloud = false
     }
 
